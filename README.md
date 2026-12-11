@@ -42,7 +42,7 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/readings/lat
 |---|---|
 | `GET /devices` | 機器の一覧、online／offline／unknown（不明）、最後の時刻ずれ |
 | `GET /readings/latest` | 全チャネルの最新値、更新停止（stale）の印 |
-| `GET /readings?device=&channel=&from=&to=&resolution=` | 時系列。resolution は raw／1m／1h／auto（既定） |
+| `GET /readings?device=&channel=&from=&to=&resolution=` | 時系列。resolution は raw／1m／1h／auto（既定）。auto は保持期間を過ぎた粒度を避け、使った粒度を応答の `resolution` に入れる |
 | `GET /stats?device=&channel=&from=&to=` | 平均・最大・最小・標準偏差（fault を除く） |
 | `GET /events?device=&severity=&from=&to=&cursor=&limit=` | イベントの履歴（新しい順、1ページ最大100件） |
 | `GET /openapi.json` | OpenAPI |

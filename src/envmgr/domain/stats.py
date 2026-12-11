@@ -14,6 +14,8 @@ from envmgr.constants import (
     AGGREGATE_1M_LOOKBACK_MIN,
     AUTO_1M_MAX_H,
     AUTO_RAW_MAX_H,
+    RETENTION_1M_DAYS,
+    RETENTION_RAW_DAYS,
 )
 
 __all__ = ["Resolution", "Summary", "choose_resolution", "hour_window", "minute_window"]
@@ -45,12 +47,16 @@ class Summary:
         return math.sqrt(max(0.0, self.sumsq / self.count - mean * mean))
 
 
-def choose_resolution(start: datetime, end: datetime) -> Resolution:
-    """resolution=auto の規則：6時間以下 raw、48時間以下 1m、それより長ければ 1h。"""
-    span = end - start
-    if span <= timedelta(hours=AUTO_RAW_MAX_H):
+def choose_resolution(start: datetime, end: datetime, now: datetime) -> Resolution:
+    """resolution=auto の規則。
+
+    期間の長さで決める（6時間以下 raw、48時間以下 1m、それより長ければ 1h）。その粒度の保持期間が
+    期間の始まりまで届かなければ、届く粒度まで上げる（OQ-8）。1h より粗い粒度はない。
+    """
+    span, age = end - start, now - start
+    if span <= timedelta(hours=AUTO_RAW_MAX_H) and age <= timedelta(days=RETENTION_RAW_DAYS):
         return "raw"
-    if span <= timedelta(hours=AUTO_1M_MAX_H):
+    if span <= timedelta(hours=AUTO_1M_MAX_H) and age <= timedelta(days=RETENTION_1M_DAYS):
         return "1m"
     return "1h"
 

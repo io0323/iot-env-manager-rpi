@@ -262,6 +262,36 @@ async def test_aggregated_readings(
     assert body["points"] == [point]
 
 
+async def test_auto_uses_what_is_retained(
+    client: httpx.AsyncClient, container: Container, clock: VirtualClock, cpp: Device
+) -> None:
+    """raw が消えた8日前の1時間は 1m、1m も消えた91日前は 1h で返し、使った粒度を応答に入れる。"""
+    cpp.send("telemetry", {"readings": [reading("temp_air", 21.5)]})
+    await container.writer.drain()
+    container.writer.start()
+    try:
+        await container.maintenance.aggregate_minutes(T0 + timedelta(minutes=2))
+        await container.maintenance.aggregate_hours(T0 + timedelta(hours=1))
+        params = {
+            "device": CPP,
+            "channel": "temp_air",
+            "from": format_ts(T0),
+            "to": format_ts(T0 + timedelta(hours=1)),
+        }
+        for days, resolution in ((1, "raw"), (8, "1m"), (91, "1h")):
+            clock.set(T0 + timedelta(days=days))
+            await container.maintenance.expire(clock.now())
+            body = (await client.get("/api/v1/readings", params=params)).json()
+            assert (body["resolution"], len(body["points"])) == (resolution, 1), days
+            stats = (await client.get("/api/v1/stats", params=params)).json()
+            assert (stats["resolution"], stats["count"], stats["mean"]) == (resolution, 1, 21.5)
+        # 粒度を指定したときは上げない
+        body = (await client.get("/api/v1/readings", params={**params, "resolution": "raw"})).json()
+        assert (body["resolution"], body["points"]) == ("raw", [])
+    finally:
+        await container.writer.stop()
+
+
 async def test_no_data_is_empty(client: httpx.AsyncClient) -> None:
     body = (await client.get("/api/v1/readings", params=SERIES)).json()
     assert body["points"] == []

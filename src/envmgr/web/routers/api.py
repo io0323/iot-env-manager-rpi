@@ -261,9 +261,15 @@ async def readings(
     period: Annotated[Period, Depends()],
     resolution: Annotated[Literal["raw", "1m", "1h", "auto"], Query()] = "auto",
 ) -> ReadingsOut:
-    """時系列。auto は 6時間以下 raw、48時間以下 1m、それより長ければ 1h。"""
+    """時系列。auto は 6時間以下 raw、48時間以下 1m、それより長ければ 1h。
+
+    その粒度の保持期間（raw 7日、1m 90日）より前から始まる期間は、残っている粒度まで上げる。
+    実際に使った粒度は応答の resolution に入る。
+    """
     start, end = period.start, period.end
-    used = choose_resolution(start, end) if resolution == "auto" else resolution
+    used = (
+        choose_resolution(start, end, container.clock.now()) if resolution == "auto" else resolution
+    )
     repository = container.repository
     points: list[RawPointOut] | list[BucketPointOut]
     if used == "raw":
@@ -301,7 +307,7 @@ async def stats(
 ) -> StatsOut:
     """期間の統計（fault を除く）。粒度は /readings の auto と同じ規則。しきい値超過時間は P5。"""
     start, end = period.start, period.end
-    used = choose_resolution(start, end)
+    used = choose_resolution(start, end, container.clock.now())
     summary = await container.repository.summarize(device, channel, start, end, used)
     return StatsOut(
         device=device,

@@ -145,6 +145,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_reference_api.py::test_*_validation・test_unexpected_error_is_problem_details・test_default_docs_are_not_served | 入力の誤り（タイムゾーンなし・空の期間・上限超え・壊れたカーソルなど）と 404・500 は Problem Details。CDN を使う既定の画面は出さない | 詳細 第8章 |
 | test_reference_api.py::test_devices・test_latest_readings | online・offline・不明、最後の時刻ずれ、更新停止 | 詳細 第4章・第8章 |
 | test_reference_api.py::test_readings_raw_and_stats・test_aggregated_readings・test_no_data_is_empty | raw・1m・1h・auto、fault を除いた統計、データなし | 詳細 第8章、FR-04・FR-05 |
+| test_reference_api.py::test_auto_uses_what_is_retained・test_stats.py::test_auto_resolution_steps_up_to_what_is_retained | auto は、期間の始まりが粒度の保持期間（7日・90日）より前なら残っている粒度まで上げ、使った粒度を応答に入れる。指定した粒度は変えない | 詳細 第8章、OQ-8 |
 | test_reference_api.py::test_events_filter_and_cursor | device・severity・期間の絞り込み、同じ時刻があっても抜け・重複のないカーソル | 詳細 第8章、FR-08 |
 | test_reference_api.py::test_openapi_describes_the_api | /api/v1/openapi.json | 詳細 第8章 |
 | test_health.py::test_health_reports_unusable_db | DB を開けなくても /health は応答する | 詳細 第8章、NFR-09 |

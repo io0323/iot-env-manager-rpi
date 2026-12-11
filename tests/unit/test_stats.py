@@ -16,7 +16,28 @@ from tests.helpers import T0
     [(1, "raw"), (6, "raw"), (6.001, "1m"), (48, "1m"), (48.001, "1h"), (24 * 365, "1h")],
 )
 def test_auto_resolution(hours: float, expected: str) -> None:
-    assert choose_resolution(T0, T0 + timedelta(hours=hours)) == expected
+    end = T0 + timedelta(hours=hours)
+    assert choose_resolution(T0, end, T0) == expected
+
+
+@pytest.mark.parametrize(
+    ("hours", "age_days", "expected"),
+    [
+        (1, 7, "raw"),  # ちょうど届く
+        (1, 7.001, "1m"),
+        (24, 7.001, "1m"),
+        (1, 90, "1m"),
+        (1, 90.001, "1h"),  # raw も 1m も残っていない
+        (24, 90.001, "1h"),
+        (1, 800, "1h"),  # 1h も過ぎていれば、これより粗い粒度はない
+    ],
+)
+def test_auto_resolution_steps_up_to_what_is_retained(
+    hours: float, age_days: float, expected: str
+) -> None:
+    """期間の始まりが粒度の保持期間より前なら、残っている粒度まで上げる（OQ-8）。"""
+    now = T0 + timedelta(days=age_days)
+    assert choose_resolution(T0, T0 + timedelta(hours=hours), now) == expected
 
 
 def test_windows_are_aligned_and_exclude_the_current_bucket() -> None:
