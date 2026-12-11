@@ -1,6 +1,6 @@
 [project]
 name = "envmgr"
-version = "0.1.0.dev1"
+version = "0.1.0"
 description = "作品04（app-01）：スマート環境管理・自動化システム（Python × Raspberry Pi）"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
