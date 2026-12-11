@@ -56,7 +56,7 @@ uv run app04 seed-history --days 120 --seed 1   # 過去データを DB に直�
 ```
 
 実際に受けた値は上書きしません。`sim/scenarios/app04_demo.yaml` は iotspec-sim 用のシナリオですが、開始時刻が固定なので、
-そのまま流すと作品04は時刻ずれと判定します（[未決事項](docs/open-questions.md) OQ-9）。
+そのまま流すと作品04は時刻ずれと判定します。共通仕様 v0.2.9 で `iotspec-sim run --start now` を足す予定です（[未決事項](docs/open-questions.md) OQ-9）。
 
 主な設定（環境変数。詳細設計 第10章）：
 
