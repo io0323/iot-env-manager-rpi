@@ -6,18 +6,31 @@ import asyncio
 import json
 import socket
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from iotspec.profile import PROFILE_DIR, load_profile
 from iotspec.schema import validate
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from envmgr.adapters.db.migrate import MigrationError
 from envmgr.adapters.mqtt.link import MqttLink, NotConnectedError
 from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import Settings, load_settings
 from envmgr.contract_scenario import IMPLEMENTED_PHASE, STEPS, run_contract_scenario
 from envmgr.domain.boot import BootDecision
 from envmgr.lifecycle import build_container, package_version, state_payload_factory
+from tests.helpers import (
+    T0,
+    build,
+    builder,
+    encode,
+    reading,
+    state_payload,
+    topic,
+    virtual_clock,
+)
 
 
 @pytest.fixture
@@ -30,7 +43,10 @@ def closed_port() -> Iterator[int]:
 
 
 @pytest.fixture
-def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed_port: int) -> Settings:
+def settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed_port: int, db_path: Path
+) -> Settings:
+    monkeypatch.setenv("APP04_DB_PATH", str(db_path))
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
     monkeypatch.setenv("APP04_MQTT_URL", f"mqtt://127.0.0.1:{closed_port}")
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
@@ -63,6 +79,67 @@ async def test_start_and_stop_write_marker_and_release_lock(settings: Settings) 
     assert third.boot == BootDecision("watchdog", "same_os_boot")
     assert third.lock is not None
     third.lock.release()
+
+
+async def test_stop_writes_out_the_queue_and_start_restores_it(settings: Settings) -> None:
+    """停止時に待ち行列を書き切り、次の起動で機器の状態と時刻ずれの記録を読み戻す。"""
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    device = builder("mcu-cpp-01", clock)
+    channels = [{"channel": "temp_air", "unit": "degC", "period_ms": 2000}]
+    for kind, payload in (
+        ("state", state_payload("online", channels=channels)),
+        ("telemetry", {"readings": [reading("temp_air", 21.5)]}),
+    ):
+        ts = clock.now() - timedelta(minutes=10)
+        message = encode(build(device, kind, payload, ts=ts))
+        container.ingestor.handle(topic("mcu-cpp-01", kind), message, clock.now())
+    assert container.writer.pending > 0
+    await container.stop()
+
+    again = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await again.start()
+    try:
+        assert again.registry.status("mcu-cpp-01") == "online"
+        assert again.registry.period_ms("mcu-cpp-01", "temp_air") == 2000
+        record = again.registry.get("mcu-cpp-01")
+        assert record is not None and record.latest["temp_air"].value == 21.5
+        # 1時間以内の時刻ずれは、再起動をまたいでも新しい行にしない
+        clock.advance(60)
+        again.ingestor.handle(
+            topic("mcu-cpp-01", "event"),
+            encode(
+                build(
+                    device,
+                    "event",
+                    {"code": "BOOT", "severity": "info"},
+                    ts=clock.now() - timedelta(minutes=10),
+                )
+            ),
+            clock.now(),
+        )
+        assert again.ingestor.counts["clock_skew"] == 1
+        await again.writer.submit(_nothing)
+        await again.writer.drain()
+        (finding,) = await again.repository.last_clock_skews()
+        assert finding.detected_at == T0
+    finally:
+        await again.stop()
+
+
+async def _nothing(_: AsyncConnection) -> None:
+    return None
+
+
+def test_pending_migration_stops_the_start(settings: Settings, tmp_path: Path) -> None:
+    missing = settings.model_copy(update={"db_path": tmp_path / "none.db"})
+    with pytest.raises(MigrationError, match="app04 db upgrade"):
+        build_container(missing, os_boot_id=lambda: "os-1")
+    assert not (tmp_path / "none.db").exists()
+    container = build_container(settings, os_boot_id=lambda: "os-1")  # ロックは残っていない
+    assert container.lock is not None
+    container.lock.release()
 
 
 def test_lock_is_released_when_building_fails(settings: Settings, tmp_path: Path) -> None:
@@ -122,7 +199,7 @@ async def test_contract_scenario_runs_until_stopped(settings: Settings) -> None:
 
 
 def test_contract_scenario_table() -> None:
-    """第11章の表の骨組み。P1 で動かすのは 0秒の行（state(online) → BOOT）だけ。"""
+    """第11章の表の骨組み。P2 までに動かすのは 0秒の行（state(online) → BOOT）だけ。"""
     assert [s.at_s for s in STEPS] == [0, 1, 2, 3, 4]
     assert [s for s in STEPS if s.phase <= IMPLEMENTED_PHASE] == [STEPS[0]]
     assert STEPS[0].checks == ("boot_after_online",)

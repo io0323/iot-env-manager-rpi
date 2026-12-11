@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -87,6 +87,19 @@ async def wait_until(
     """predicate が真になるまで待つ（上限 timeout 秒）。間に合わなければ AssertionError。"""
     deadline = time.monotonic() + timeout
     while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{timeout} 秒待っても条件が成り立たない")
+        await asyncio.sleep(interval)
+
+
+async def wait_until_async(
+    predicate: Callable[[], Awaitable[bool]],
+    timeout: float = 10.0,  # noqa: ASYNC109 - wait_until と同じ
+    interval: float = 0.05,
+) -> None:
+    """await の要る条件（API の応答など）の wait_until。"""
+    deadline = time.monotonic() + timeout
+    while not await predicate():
         if time.monotonic() >= deadline:
             raise AssertionError(f"{timeout} 秒待っても条件が成り立たない")
         await asyncio.sleep(interval)

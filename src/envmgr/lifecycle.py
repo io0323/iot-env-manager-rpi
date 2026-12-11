@@ -4,12 +4,14 @@
 1. 設定を読み、検証する（cli）
 2. 状態ディレクトリのロック（取れなければ LockHeldError → 終了コード 1）
 3. BootRecord を読み、reset_reason を決める（印は読んだら消す）
-4〜5. DB と保持（P2・P3）
+4. DB の移行の版を確かめる（未適用なら MigrationError → 終了コード 2）
+5. 保持（P3）
 6. boot_id を作り、EnvelopeBuilder と SeqCounter を用意する
-7. MqttLink を起動する（LWT → state(online) → BOOT → 購読）
-8. Ingestor など（P1 は Ingestor と DeviceRegistry だけ）
+7〜8. 保存済みの状態を読み戻し、DbWriter と定期処理を動かしてから MqttLink を起動する
+   （LWT → state(online) → BOOT → 購読）。受け取った電文をすぐ保存できるよう、書き手を先に動かす
 
-停止：state(offline、retain) を発行して切断 → 正常停止の印を書く → ロックを外す
+停止：定期処理を止める → DbWriter の待ち行列を書き切る → state(offline、retain) を発行して切断
+（切断までに受けた電文も書き切る）→ 正常停止の印を書く → ロックを外す
 """
 
 from __future__ import annotations
@@ -25,7 +27,12 @@ from iotspec.clock import Clock, SystemClock
 from iotspec.envelope import EnvelopeBuilder, SeqCounter
 from iotspec.ids import new_boot_id
 from iotspec.profile import Profile
+from sqlalchemy.ext.asyncio import AsyncEngine
 
+from envmgr.adapters.db.engine import reader_engine, writer_engine
+from envmgr.adapters.db.migrate import check_migrated
+from envmgr.adapters.db.repository import SqliteRepository
+from envmgr.adapters.db.store import SqliteStore
 from envmgr.adapters.mqtt.link import LinkStatus, MqttLink
 from envmgr.adapters.profiles import ProfileStore
 from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_os_boot_id
@@ -34,7 +41,10 @@ from envmgr.config import Settings
 from envmgr.constants import DEVICE_ID, PACKAGE_NAME, STATE_MODE
 from envmgr.domain.boot import BootDecision, decide_reset_reason
 from envmgr.services.ingestor import Ingestor
+from envmgr.services.maintenance import Maintenance
+from envmgr.services.ports import Repository
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.writer import DbWriter
 
 __all__ = ["Container", "build_container", "package_version", "state_payload_factory"]
 
@@ -81,23 +91,52 @@ class Container:
     registry: DeviceRegistry
     ingestor: Ingestor
     link: LinkStatus
+    repository: Repository
+    writer: DbWriter
+    maintenance: Maintenance
     started_at: datetime
+    engines: tuple[AsyncEngine, ...] = ()
     lock: ProcessLock | None = None
     boot_record: BootRecord | None = None
     _running: bool = field(default=False, init=False)
 
     async def start(self) -> None:
+        try:
+            await self._restore()
+        except BaseException:
+            await self._dispose()
+            raise
+        self.writer.start()
+        self.maintenance.start()
         if isinstance(self.link, MqttLink):
             self.link.start()
         self._running = True
 
+    async def _restore(self) -> None:
+        """前回までに保存した機器の状態・最新値と、時刻ずれの記録の時刻を読み戻す。"""
+        self.registry.restore(
+            await self.repository.devices(),
+            await self.repository.latest_readings(),
+            await self.repository.latest_actuators(),
+            self.clock.now(),
+        )
+        self.ingestor.restore_findings(await self.repository.last_clock_skews())
+
+    async def _dispose(self) -> None:
+        for engine in self.engines:
+            await engine.dispose()
+
     async def stop(self) -> None:
-        """state(offline) を発行して切断 → 正常停止の印 → ロックを外す。"""
+        """定期処理 → 待ち行列を書き切る → MQTT の切断 → 正常停止の印 → ロックを外す。"""
         if not self._running:
             return
         self._running = False
+        self.maintenance.stop()
+        await self.writer.stop()
         if isinstance(self.link, MqttLink):
             await self.link.stop()
+        await self.writer.drain()  # 切断するまでに受けた電文
+        await self._dispose()
         if self.boot_record is not None:
             self.boot_record.mark_clean_shutdown()
         if self.lock is not None:
@@ -111,7 +150,8 @@ def build_container(
     clock: Clock | None = None,
     os_boot_id: OsBootIdReader = read_os_boot_id,
 ) -> Container:
-    """ロックを取り、起動要因を決め、部品を組み立てる。ロックが取れなければ LockHeldError。"""
+    """ロックを取り、起動要因を決め、部品を組み立てる。ロックが取れなければ LockHeldError、
+    DB に未適用の移行があれば MigrationError。"""
     clock = clock if clock is not None else SystemClock()
     lock = ProcessLock(settings.state_dir)
     lock.acquire()
@@ -122,11 +162,15 @@ def build_container(
             "起動: reset_reason=%s platform_reason=%s", boot.reset_reason, boot.platform_reason
         )
 
+        check_migrated(settings.db_path)
+
         fw_version = package_version()
         profiles = ProfileStore(settings.profiles_dir)
         own_profile = profiles.require(DEVICE_ID)
         registry = DeviceRegistry(profiles)
-        ingestor = Ingestor(settings.site, registry)
+        write_engine, read_engine = writer_engine(settings.db_path), reader_engine(settings.db_path)
+        writer = DbWriter(SqliteStore(write_engine), clock)
+        ingestor = Ingestor(settings.site, registry, records=writer)
         boot_id = new_boot_id()
         builder = EnvelopeBuilder(DEVICE_ID, clock, SeqCounter(boot_id))
         link = MqttLink(
@@ -151,6 +195,10 @@ def build_container(
             registry=registry,
             ingestor=ingestor,
             link=link,
+            repository=SqliteRepository(read_engine),
+            writer=writer,
+            maintenance=Maintenance(writer, registry, clock, settings.tzinfo),
+            engines=(write_engine, read_engine),
             started_at=clock.now(),
             lock=lock,
             boot_record=boot_record,

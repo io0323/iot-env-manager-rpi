@@ -9,7 +9,8 @@ from fastapi import FastAPI
 
 from envmgr.config import Settings
 from envmgr.lifecycle import Container
-from envmgr.web.routers import health
+from envmgr.web import problems
+from envmgr.web.routers import api, health
 
 __all__ = ["create_app"]
 
@@ -23,8 +24,19 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
         finally:
             await container.stop()
 
-    app = FastAPI(title="app04", version=container.version, lifespan=lifespan)
+    # 既定の /docs・/redoc は CDN の資材を読み、/openapi.json は認証がないので使わない。
+    # OpenAPI は /api/v1/openapi.json（参照権限）。画面 /api/docs は P3
+    app = FastAPI(
+        title="app04",
+        version=container.version,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.settings = settings
     app.state.container = container
+    problems.install(app)
     app.include_router(health.router)
+    app.include_router(api.router)
     return app

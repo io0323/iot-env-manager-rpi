@@ -40,6 +40,7 @@ def _env(state_dir: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("APP04_")}
     env.pop("CREDENTIALS_DIRECTORY", None)
     env.update({"APP04_MQTT_PASSWORD": "x", "APP04_STATE_DIR": str(state_dir)})
+    env["APP04_DB_PATH"] = str(state_dir / "app04.db")
     return env
 
 
