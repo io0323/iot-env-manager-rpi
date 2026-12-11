@@ -13,7 +13,7 @@ from iotspec.envelope import Envelope
 from iotspec.profile import PROFILE_DIR
 
 from envmgr.adapters.profiles import ProfileStore
-from envmgr.services.ingestor import COUNTER_NAMES, Ingestor, parse_topic
+from envmgr.services.ingestor import INGEST_COUNTER_NAMES, Ingestor, parse_topic
 from envmgr.services.registry import DeviceRegistry
 from tests.helpers import (
     SITE,
@@ -74,7 +74,7 @@ def test_parse_topic() -> None:
 
 
 def test_counters_start_at_zero(ingestor: Ingestor) -> None:
-    assert ingestor.snapshot_counts() == dict.fromkeys(COUNTER_NAMES, 0)
+    assert ingestor.snapshot_counts() == dict.fromkeys(INGEST_COUNTER_NAMES, 0)
 
 
 # ---------------------------------------------------------------- 1〜3：捨てるもの
@@ -86,7 +86,7 @@ def test_1_json_invalid(ingestor: Ingestor, clock: VirtualClock, payload: bytes)
     assert result.dropped == "json_invalid"
     assert ingestor.counts["json_invalid"] == 1
     assert other_counts(ingestor, "json_invalid") == dict.fromkeys(
-        set(COUNTER_NAMES) - {"json_invalid"}, 0
+        set(INGEST_COUNTER_NAMES) - {"json_invalid"}, 0
     )
 
 
@@ -135,7 +135,7 @@ def test_own_messages_are_not_judged(ingestor: Ingestor, clock: VirtualClock) ->
     """自分の電文（retain の state など）は判定の対象にしない。"""
     result = ingestor.handle(topic("app-01", "state"), b"anything", clock.now())
     assert result.own and not result.accepted
-    assert ingestor.snapshot_counts() == dict.fromkeys(COUNTER_NAMES, 0)
+    assert ingestor.snapshot_counts() == dict.fromkeys(INGEST_COUNTER_NAMES, 0)
 
 
 # ---------------------------------------------------------------- 4：offline の state

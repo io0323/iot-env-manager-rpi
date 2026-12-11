@@ -13,7 +13,8 @@
 9. 通ったものを種類ごとに処理する
 
 自分の電文（トピックの device_id が app-01。request/ack を除く）は判定の対象にしない。
-保存（DbWriter）は P2、request/ack の処理（RequestTracker）は P3。
+telemetry・event・state と時刻ずれの記録（同一機器1時間に1行）は RecordSink（DbWriter）へ渡す。
+request/ack の処理（RequestTracker）は P3。
 """
 
 from __future__ import annotations
@@ -21,11 +22,13 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final, Literal, Protocol
 
 from iotspec.constants import (
+    CLOCK_SKEW_EVENT_INTERVAL_S,
     KIND_EVENT,
     KIND_REQUEST_ACK,
     KIND_STATE,
@@ -40,10 +43,20 @@ from iotspec.envelope import Envelope, InvalidMessageError
 from iotspec.quality import classify_clock_skew, classify_late
 
 from envmgr.constants import DEVICE_ID
+from envmgr.services.ports import RecordSink
+from envmgr.services.records import (
+    ActuatorRecord,
+    ClockSkewRecord,
+    DeviceRecord,
+    EventRecord,
+    ReadingRecord,
+    Record,
+)
 from envmgr.services.registry import DeviceRegistry
 
 __all__ = [
     "COUNTER_NAMES",
+    "INGEST_COUNTER_NAMES",
     "IngestResult",
     "Ingestor",
     "LoggingRequestAckSink",
@@ -68,8 +81,10 @@ COUNTER_NAMES: Final[tuple[str, ...]] = (
 )
 """/health に出す件数（第4章「件数の公開」）。
 
-stale_transitions と queue_dropped は P2 から数える（P1 は 0 のまま）。
+stale_transitions は DeviceRegistry、queue_dropped は DbWriter が数え、/health でまとめる。
 """
+INGEST_COUNTER_NAMES: Final = COUNTER_NAMES[:-2]
+"""このうち Ingestor が数えるもの。"""
 
 _SEQ_MODULO = UINT32_MAX + 1
 _HALF_SEQ_RANGE = _SEQ_MODULO // 2
@@ -94,6 +109,13 @@ class LoggingRequestAckSink:
             payload.get("status"),
             payload.get("reason"),
         )
+
+
+class _NullSink:
+    """保存しない（単体テスト用の既定）。"""
+
+    def put(self, records: Sequence[Record]) -> None:
+        return None
 
 
 def parse_topic(topic: str) -> tuple[str, str, str] | None:
@@ -151,6 +173,7 @@ class Ingestor:
         registry: DeviceRegistry,
         ack_sink: RequestAckSink | None = None,
         *,
+        records: RecordSink | None = None,
         own_device_id: str = DEVICE_ID,
     ) -> None:
         self.site = site
@@ -158,13 +181,42 @@ class Ingestor:
         self.ack_sink: RequestAckSink = (
             ack_sink if ack_sink is not None else LoggingRequestAckSink()
         )
+        self.records: RecordSink = records if records is not None else _NullSink()
         self.own_device_id = own_device_id
-        self.counts: Counter[str] = Counter({name: 0 for name in COUNTER_NAMES})
+        self.counts: Counter[str] = Counter({name: 0 for name in INGEST_COUNTER_NAMES})
         self._dedup = SeqDedupWindow()
         self._gaps = _GapCounter()
+        self._last_finding: dict[str, datetime] = {}
+        """機器ごとの、最後に clock_skew_findings に記録した時刻。"""
+
+    def restore_findings(self, findings: Iterable[ClockSkewRecord]) -> None:
+        """再起動をまたいでも1時間に1行になるよう、前回までの記録の時刻を読み戻す。"""
+        for finding in findings:
+            self._last_finding[finding.device_id] = finding.detected_at
+
+    def _record_skew(self, device_id: str, kind: str, ts: datetime, received_at: datetime) -> None:
+        last = self._last_finding.get(device_id)
+        # 時計が戻ったときに記録が止まらないよう、差の大きさで見る
+        if last is not None and abs(received_at - last) < timedelta(
+            seconds=CLOCK_SKEW_EVENT_INTERVAL_S
+        ):
+            return
+        self._last_finding[device_id] = received_at
+        self.records.put(
+            [
+                ClockSkewRecord(
+                    device_id=device_id,
+                    kind=kind,
+                    ts=ts,
+                    received_at=received_at,
+                    skew_ms=(ts - received_at) // timedelta(milliseconds=1),
+                    detected_at=received_at,
+                )
+            ]
+        )
 
     def snapshot_counts(self) -> dict[str, int]:
-        return {name: self.counts[name] for name in COUNTER_NAMES}
+        return {name: self.counts[name] for name in INGEST_COUNTER_NAMES}
 
     def _drop(self, reason: DropReason, topic: str, detail: object) -> IngestResult:
         self.counts[reason] += 1
@@ -220,6 +272,7 @@ class Ingestor:
             orig_ts = envelope.ts
             envelope = replace(envelope, ts=received_at, ts_source="gateway")
             self.counts["clock_skew"] += 1
+            self._record_skew(envelope.device_id, kind, orig_ts, received_at)
             logger.debug(
                 "時刻ずれ: device_id=%s kind=%s ts=%s received_at=%s",
                 envelope.device_id,
@@ -250,10 +303,83 @@ class Ingestor:
         kind = envelope.kind
         if kind == KIND_TELEMETRY:
             self.registry.apply_telemetry(envelope, received_at, result.late_channels)
+            self.records.put(_telemetry_records(result, envelope, received_at))
         elif kind == KIND_STATE:
             self.registry.apply_state(envelope, received_at)
+            self.records.put([_device_record(envelope, received_at)])
         elif kind == KIND_EVENT:
             self.registry.note_seen(envelope, received_at)
+            self.records.put([_event_record(result, envelope, received_at)])
         elif kind == KIND_REQUEST_ACK:
             self.ack_sink.on_request_ack(envelope, received_at)
         return result
+
+
+def _telemetry_records(
+    result: IngestResult, envelope: Envelope, received_at: datetime
+) -> list[Record]:
+    records: list[Record] = [
+        ReadingRecord(
+            device_id=envelope.device_id,
+            channel=str(reading["channel"]),
+            ts=envelope.ts,
+            value=float(reading["value"]),
+            quality=str(reading["quality"]),
+            unit=str(reading["unit"]),
+            received_at=received_at,
+            boot_id=envelope.boot_id,
+            orig_ts=result.orig_ts,
+            late=str(reading["channel"]) in result.late_channels,
+        )
+        for reading in envelope.payload.get("readings", [])
+    ]
+    for actuator in envelope.payload.get("actuators", []):
+        owner = actuator.get("owner")
+        records.append(
+            ActuatorRecord(
+                device_id=envelope.device_id,
+                actuator_id=str(actuator["id"]),
+                level=int(actuator["level"]),
+                owner=None if owner is None else str(owner),
+                ts=envelope.ts,
+                received_at=received_at,
+            )
+        )
+    return records
+
+
+def _device_record(envelope: Envelope, received_at: datetime) -> DeviceRecord:
+    payload = envelope.payload
+    bridged_by = payload.get("bridged_by")
+    return DeviceRecord(
+        device_id=envelope.device_id,
+        status=str(payload["status"]),
+        boot_id=envelope.boot_id,
+        mode=str(payload["mode"]),
+        bridged_by=None if bridged_by is None else str(bridged_by),
+        fw_version=str(payload["fw_version"]),
+        channels=list(payload.get("channels", [])),
+        actuators=list(payload.get("actuators", [])),
+        last_state_at=received_at,
+        last_seen_at=received_at,
+    )
+
+
+def _event_record(result: IngestResult, envelope: Envelope, received_at: datetime) -> EventRecord:
+    payload = envelope.payload
+    value = payload.get("value")
+    return EventRecord(
+        msg_id=envelope.msg_id,
+        device_id=envelope.device_id,
+        boot_id=envelope.boot_id,
+        seq=envelope.seq,
+        code=str(payload["code"]),
+        severity=str(payload["severity"]),
+        ts=envelope.ts,
+        received_at=received_at,
+        detail=payload.get("detail"),
+        message=payload.get("message"),
+        channel=payload.get("channel"),
+        value=None if value is None else float(value),
+        orig_ts=result.orig_ts,
+    )
