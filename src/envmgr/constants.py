@@ -46,7 +46,7 @@ EXIT_OK: Final = 0
 EXIT_LOCKED: Final = 1
 """別の app04 が同じ状態ディレクトリで動いている（詳細設計 第3章）。"""
 EXIT_CONFIG_ERROR: Final = 2
-"""設定の誤り（NFR-08）。"""
+"""設定の誤り（NFR-08）、未適用の移行。"""
 
 # --- MQTT の再接続（詳細設計 第2章：指数バックオフ 1→30秒） ---
 RECONNECT_INITIAL_S: Final = 1.0
@@ -63,3 +63,48 @@ PUBLISH_RETRY_INTERVAL_S: Final = 0.05
 # --- 停止 ---
 SHUTDOWN_PUBLISH_TIMEOUT_S: Final = 5.0
 """停止時の state(offline) の発行を待つ上限。"""
+
+# --- DB（詳細設計 第5章） ---
+DEFAULT_DB_PATH: Final = "./var/app04.db"
+DEFAULT_TIMEZONE: Final = "Asia/Tokyo"
+"""表示と日付の区切り、定期処理の時刻。保存は UTC。"""
+SQLITE_BUSY_TIMEOUT_MS: Final = 5000
+MS_PER_S: Final = 1000
+MINUTE_MS: Final = 60 * MS_PER_S
+HOUR_MS: Final = 60 * MINUTE_MS
+DAY_MS: Final = 24 * HOUR_MS
+
+# --- 書き込み経路（第5章） ---
+WRITER_QUEUE_CAPACITY: Final = 20_000
+WRITER_BATCH_SIZE: Final = 500
+WRITER_BATCH_INTERVAL_S: Final = 1.0
+WRITER_MAX_RETRIES: Final = 3
+"""バッチの再試行の最大回数（初回を含まない）。"""
+
+# --- 集約と保持（第5章） ---
+AGGREGATE_1M_LOOKBACK_MIN: Final = 10
+AGGREGATE_1H_LOOKBACK_H: Final = 2
+RETENTION_RAW_DAYS: Final = 7
+RETENTION_1M_DAYS: Final = 90
+RETENTION_1H_DAYS: Final = 2 * 365
+RETENTION_EVENTS_DAYS: Final = 365
+RETENTION_CLOCK_SKEW_DAYS: Final = 365
+AGGREGATE_1M_AT_SECOND: Final = 5
+AGGREGATE_1H_AT_MINUTE: Final = 5
+RETENTION_AT_HOUR: Final = 3
+STALE_CHECK_INTERVAL_S: Final = 5
+
+# --- 参照 API（第8章） ---
+AUTO_RAW_MAX_H: Final = 6
+"""resolution=auto：この時間以下の期間は raw。"""
+AUTO_1M_MAX_H: Final = 48
+"""resolution=auto：この時間以下の期間は 1m、それより長ければ 1h。"""
+PAGE_LIMIT_MAX: Final = 100
+API_PREFIX: Final = "/api/v1"
+API_TOKEN_PREFIX: Final = "app04_"
+API_TOKEN_BYTES: Final = 32
+
+# --- 過去データの生成（第10章「模擬データ」） ---
+SEED_HISTORY_MAX_DAYS: Final = RETENTION_1H_DAYS
+"""これより前は保持期間の削除で消えるので作らない。"""
+SEED_HISTORY_DEFAULT_SEED: Final = 0

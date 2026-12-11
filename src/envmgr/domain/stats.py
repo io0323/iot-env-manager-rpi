@@ -1,0 +1,67 @@
+"""集約と統計の規則（詳細設計 第5章・第8章）。入出力を持たず、時刻は引数で受ける。"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
+
+from iotspec.clock import ensure_utc
+
+from envmgr.constants import (
+    AGGREGATE_1H_LOOKBACK_H,
+    AGGREGATE_1M_LOOKBACK_MIN,
+    AUTO_1M_MAX_H,
+    AUTO_RAW_MAX_H,
+)
+
+__all__ = ["Resolution", "Summary", "choose_resolution", "hour_window", "minute_window"]
+
+Resolution = Literal["raw", "1m", "1h"]
+
+
+@dataclass(frozen=True)
+class Summary:
+    """期間の合計。fault の値は count・sum・sumsq・min・max に入れず、fault_count に数える。"""
+
+    count: int = 0
+    sum: float = 0.0
+    sumsq: float = 0.0
+    min: float | None = None
+    max: float | None = None
+    fault_count: int = 0
+
+    @property
+    def mean(self) -> float | None:
+        return self.sum / self.count if self.count else None
+
+    @property
+    def stddev(self) -> float | None:
+        """母標準偏差 sqrt(sumsq / count − 平均²)。丸めで負になったら 0 とする。"""
+        mean = self.mean
+        if mean is None:
+            return None
+        return math.sqrt(max(0.0, self.sumsq / self.count - mean * mean))
+
+
+def choose_resolution(start: datetime, end: datetime) -> Resolution:
+    """resolution=auto の規則：6時間以下 raw、48時間以下 1m、それより長ければ 1h。"""
+    span = end - start
+    if span <= timedelta(hours=AUTO_RAW_MAX_H):
+        return "raw"
+    if span <= timedelta(hours=AUTO_1M_MAX_H):
+        return "1m"
+    return "1h"
+
+
+def minute_window(now: datetime) -> tuple[datetime, datetime]:
+    """1分集約の対象：いまの分を含まない、直前の10分 [start, end)。"""
+    end = ensure_utc(now).replace(second=0, microsecond=0)
+    return end - timedelta(minutes=AGGREGATE_1M_LOOKBACK_MIN), end
+
+
+def hour_window(now: datetime) -> tuple[datetime, datetime]:
+    """1時間集約の対象：いまの時を含まない、直前の2時間 [start, end)。"""
+    end = ensure_utc(now).replace(minute=0, second=0, microsecond=0)
+    return end - timedelta(hours=AGGREGATE_1H_LOOKBACK_H), end
