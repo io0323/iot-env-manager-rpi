@@ -1,6 +1,6 @@
 # 作品04（app-01）の開発用コマンド。CLAUDE.md「コマンド」も参照。
 #
-#   make lint typecheck test      静的検査と既定のテスト（単体・API）
+#   make lint typecheck test      静的検査と既定のテスト（単体・DB・API）
 #   make mosquitto                Mosquitto を起こす（パスワードは IOTSPEC_MQTT_PASSWORD）
 #   make test-mqtt                MQTT 結合テスト（Mosquitto を起こしてから）
 #   make contract                 契約テスト iotspec-contract --role app-01
