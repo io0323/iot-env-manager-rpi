@@ -204,7 +204,7 @@ def build_container(
             link=link,
             repository=SqliteRepository(read_engine),
             writer=writer,
-            maintenance=Maintenance(writer, registry, clock, settings.tzinfo),
+            maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
             engines=(write_engine, read_engine),
             started_at=clock.now(),
             lock=lock,

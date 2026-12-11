@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from iotspec.profile import load_profile
+from iotspec.schema import validate
 from iotspec.sim.mqtt import BrokerAddress, run_over_mqtt
 from iotspec.sim.scenario import load_scenario
 from iotspec.sim.simulation import Simulation
@@ -29,9 +30,11 @@ from tests.integration.support import (
     REPO_ROOT,
     DevicePublisher,
     Observer,
+    Seen,
     link_of,
     sync_point,
 )
+from tests.records import at, make_reading
 
 pytestmark = pytest.mark.mqtt
 
@@ -149,3 +152,27 @@ async def test_skewed_telemetry_is_recorded_but_not_published(
     assert health["counts"]["clock_skew"] == 2
     assert list(health["clock_skew"]) == [CPP]  # 1時間に1行。件数は2
     assert health["db"]["ok"] is True
+
+
+async def test_data_dropped_is_published(app: Container, observer: Observer) -> None:
+    """書き込み待ちがあふれたら、app-01 の event DATA_DROPPED が1件出る（OQ-6）。"""
+    await wait_until(lambda: len(observer.boots()) == 1 and link_of(app).connected)
+    await app.maintenance.report_dropped(datetime.now(UTC))  # 捨てていない：出さない
+    app.writer._capacity = 5
+    app.writer.put([make_reading(at(i)) for i in range(12)])
+    await app.maintenance.report_dropped(datetime.now(UTC))
+    await app.maintenance.report_dropped(datetime.now(UTC))
+
+    def dropped() -> list[Seen]:
+        return [s for s in observer.from_app() if s.payload.get("code") == "DATA_DROPPED"]
+
+    await wait_until(lambda: len(dropped()) >= 1)
+    (seen,) = dropped()
+    assert seen.kind == "event"
+    assert seen.payload == {
+        "code": "DATA_DROPPED",
+        "severity": "warning",
+        "detail": {"source": "db_writer", "count": 7},
+    }
+    assert seen.message["seq"] == observer.boots()[0].message["seq"] + 1
+    assert validate(seen.message) == []

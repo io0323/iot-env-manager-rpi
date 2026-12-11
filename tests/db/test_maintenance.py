@@ -37,7 +37,7 @@ from envmgr.services.maintenance import Maintenance
 from envmgr.services.records import BucketPoint
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.writer import DbWriter
-from tests.helpers import T0, virtual_clock
+from tests.helpers import T0, FakeLink, virtual_clock
 from tests.records import CPP, GW, at, make_event, make_reading, make_skew
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -51,7 +51,7 @@ async def maintenance(store: SqliteStore) -> AsyncIterator[Maintenance]:
     clock = virtual_clock()
     writer = DbWriter(store, clock)
     writer.start()
-    yield Maintenance(writer, DeviceRegistry(ProfileStore(PROFILE_DIR)), clock, JST)
+    yield Maintenance(writer, DeviceRegistry(ProfileStore(PROFILE_DIR)), clock, JST, FakeLink())
     await writer.stop()
 
 
@@ -361,10 +361,12 @@ async def test_series_of_lists_every_pair(store: SqliteStore, write_engine: Asyn
 
 
 def test_schedule_in_asia_tokyo(store: SqliteStore) -> None:
-    """毎分5秒・毎時5分・毎日3時（Asia/Tokyo）・5秒ごと。"""
+    """毎分5秒・毎時5分・毎日3時（Asia/Tokyo）、stale は5秒ごと、DATA_DROPPED は60秒ごと。"""
     clock = virtual_clock()
     registry = DeviceRegistry(ProfileStore(PROFILE_DIR))
-    jobs = Maintenance(DbWriter(store, clock), registry, clock, JST).scheduler.get_jobs()
+    jobs = Maintenance(
+        DbWriter(store, clock), registry, clock, JST, FakeLink()
+    ).scheduler.get_jobs()
     now = datetime(2026, 12, 12, 12, 7, 30, tzinfo=JST)
     after = {j.id: j.trigger.get_next_fire_time(None, now) for j in jobs}
     assert after["aggregate_1m"] == now.replace(minute=8, second=5)
@@ -372,3 +374,5 @@ def test_schedule_in_asia_tokyo(store: SqliteStore) -> None:
     assert after["retention"] == datetime(2026, 12, 13, 3, 0, tzinfo=JST)
     stale = next(j for j in jobs if j.id == "stale")
     assert stale.trigger.interval == timedelta(seconds=5)
+    dropped = next(j for j in jobs if j.id == "data_dropped")
+    assert dropped.trigger.interval == timedelta(seconds=60)

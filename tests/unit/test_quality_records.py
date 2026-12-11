@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -21,7 +21,7 @@ from envmgr.services.records import (
 )
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.writer import DbWriter
-from tests.helpers import SITE, T0, build, builder, encode, reading, state_payload, topic
+from tests.helpers import SITE, T0, FakeLink, build, builder, encode, reading, state_payload, topic
 from tests.memory import MemoryRepository
 from tests.records import CPP, GW, make_actuator, make_device, make_reading
 
@@ -37,7 +37,7 @@ class Rig:
         self.writer = DbWriter(self.memory, self.clock)
         self.registry = DeviceRegistry(ProfileStore(PROFILE_DIR))
         self.ingestor = Ingestor(SITE, self.registry, records=self.writer)
-        self.maintenance = Maintenance(self.writer, self.registry, self.clock, T0.tzinfo)  # type: ignore[arg-type]
+        self.maintenance = Maintenance(self.writer, self.registry, self.clock, UTC, FakeLink())
         self._builders = {d: builder(d, self.clock) for d in (CPP, GW)}
 
     def send(self, device: str, kind: str, payload: JSON, ts: datetime | None = None) -> JSON:

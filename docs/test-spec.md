@@ -107,6 +107,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_quality_records.py::test_restored_finding_keeps_the_hour_across_a_restart | 再起動をまたいでも1時間に1行 | 詳細 第5章 |
 | test_quality_records.py::test_stale_transitions_are_counted・test_unknown_period_is_not_judged | 周期の3倍を超えたら stale（ちょうどは違う）。変わった回数だけ数える。周期は state → プロファイル、分からなければ判定しない | 詳細 第4章、共通 第5章 |
 | test_quality_records.py::test_restored_state_and_already_stale_channels | 起動時に保存済みの状態を読み戻す。すでに止まっていたチャネルは数えない | 詳細 第4章、NFR-09 |
+| test_data_dropped.py | 捨てた件数（前回からの分）をまとめて1件の DATA_DROPPED（warning、detail は {source, count}）で出す。捨てていない間は出さない。切断中・BOOT の前の分は持ち越す。Schema に適合 | 共通 第6章、OQ-6 |
 | test_stats.py | auto の粒度（6時間・48時間の境界）、集約の対象期間、標準偏差の丸め、役割の強弱、naive な時刻を断る | 詳細 第5章・第8章 |
 | test_cli.py::test_db_upgrade_then_token_create | `db upgrade`、`token create`（平文は一度だけ、DB はハッシュだけ）。MQTT のパスワードは要らない | 詳細 第8章・第10章、NFR-07 |
 | test_cli.py::test_serve_refuses_a_pending_migration・test_upgrade_reports_a_broken_db | 未適用の移行・壊れた DB は終了コード 2 | 詳細 第3章 |
@@ -136,7 +137,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_maintenance.py::test_catch_up_*・test_stats.py::test_catch_up_starts_before_the_last_bucket | 起動時に、1m は最後の区間の10分前から raw で、1h は2時間前から 1m で集計し直す。raw の保持期間より前の区間は作り直さない。集約がまだないとき | OQ-7 |
 | test_lifecycle.py::test_aggregates_span_a_stop・test_failed_catch_up_does_not_stop_the_start | 停止をまたいでも、停止の直前の値が 1m・1h に入る。集計し直しに失敗しても起動は続ける | OQ-7 |
 | test_maintenance.py::test_retention_boundaries・test_expire_returns_free_pages | 7日・90日・2年・1年の境界。空いたページを返す | 詳細 第5章、NFR-03 |
-| test_maintenance.py::test_schedule_in_asia_tokyo・test_series_of_lists_every_pair | 定期処理の時刻（Asia/Tokyo）、系列の一覧 | 詳細 第4章・第5章 |
+| test_maintenance.py::test_schedule_in_asia_tokyo・test_series_of_lists_every_pair | 定期処理の時刻と間隔（Asia/Tokyo、stale 5秒、DATA_DROPPED 60秒）、系列の一覧 | 詳細 第4章・第5章 |
 | test_seed_history.py | 同じ種で同じデータ、実行した時刻によらない値、保持の形どおりのテーブル、日周・昼夜・給水の形、実際の値を上書きしない、系列の一覧、自前のシナリオ | 詳細 第10章、FR-13、共通 #53 |
 
 ### API（tests/api）
@@ -157,6 +158,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | テスト | 確かめること | 根拠 |
 |---|---|---|
 | test_mqtt_storage.py::test_simulated_devices_reach_db_and_api | iotspec-sim の代役（mcu-cpp-01・gw-01 簡易版）の telemetry が DB・/readings/latest・/readings・/devices に入る | 詳細 第11章、FR-01・FR-02 |
+| test_mqtt_storage.py::test_data_dropped_is_published | あふれたら app-01 の event DATA_DROPPED が1件出る。捨てていなければ出ない | 共通 第6章、OQ-6 |
 | test_mqtt_storage.py::test_skewed_telemetry_is_recorded_but_not_published | ts を10分ずらした telemetry：件数2・記録1行、/devices と /health に出る。MQTT に CLOCK_SKEW が出ない | 詳細 第4章、共通 v0.2.8 #65 |
 
 契約（`make contract`）は P1 と同じ5チェック。

@@ -65,7 +65,7 @@ def container(
         link=link,
         repository=repository,
         writer=writer,
-        maintenance=Maintenance(writer, registry, clock, settings.tzinfo),
+        maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
         started_at=clock.now(),
     )
 

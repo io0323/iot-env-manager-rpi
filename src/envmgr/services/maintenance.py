@@ -1,4 +1,4 @@
-"""Maintenance：定期処理（詳細設計 第5章「集約と保持」、第4章の stale の判定）。
+"""Maintenance：定期処理（詳細設計 第5章「集約と保持」、第4章の stale の判定、DATA_DROPPED）。
 
 APScheduler（Asia/Tokyo）は時刻が来たら呼ぶだけで、処理の本体は時刻を引数に取る。
 DB への書き込みはすべて DbWriter.submit を通す。
@@ -29,6 +29,7 @@ from envmgr.adapters.db.maintenance import (
 from envmgr.constants import (
     AGGREGATE_1H_AT_MINUTE,
     AGGREGATE_1M_AT_SECOND,
+    DATA_DROPPED_INTERVAL_S,
     RETENTION_AT_HOUR,
     STALE_CHECK_INTERVAL_S,
 )
@@ -38,6 +39,7 @@ from envmgr.domain.stats import (
     hour_window,
     minute_window,
 )
+from envmgr.services.data_dropped import DataDropReporter, EventLink
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.writer import DbWriter
 
@@ -74,14 +76,25 @@ async def _delete(table: str, now: datetime, conn: AsyncConnection) -> int:
 
 class Maintenance:
     def __init__(
-        self, writer: DbWriter, registry: DeviceRegistry, clock: Clock, timezone: tzinfo
+        self,
+        writer: DbWriter,
+        registry: DeviceRegistry,
+        clock: Clock,
+        timezone: tzinfo,
+        link: EventLink,
     ) -> None:
         self._writer = writer
         self._registry = registry
         self._clock = clock
+        self._drops = DataDropReporter(writer, link)
         self.scheduler = AsyncIOScheduler(timezone=timezone, job_defaults=_JOB_OPTIONS)
         for name, trigger, body in (
             ("stale", IntervalTrigger(seconds=STALE_CHECK_INTERVAL_S), self.check_stale),
+            (
+                "data_dropped",
+                IntervalTrigger(seconds=DATA_DROPPED_INTERVAL_S),
+                self.report_dropped,
+            ),
             (
                 "aggregate_1m",
                 CronTrigger(second=AGGREGATE_1M_AT_SECOND, timezone=timezone),
@@ -114,6 +127,10 @@ class Maintenance:
 
     async def check_stale(self, now: datetime) -> None:
         self._registry.check_stale(now)
+
+    async def report_dropped(self, now: datetime) -> None:
+        """書き込み待ちがあふれて捨てた件数を、まとめて1件の DATA_DROPPED で知らせる。"""
+        await self._drops.report()
 
     async def aggregate_minutes(self, now: datetime) -> None:
         """直前の10分を readings_raw から集計し直す。"""
