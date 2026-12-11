@@ -104,6 +104,8 @@ external/iot-common-spec/   submodule（v0.2.7）
 - 再接続では state(online) を出し直すが、BOOT は出さない（第0章、#58）
 - 接続できない間も画面と API は保存済みのデータで動く（NFR-09）。BOOT は最初の接続に成功したときに1回だけ出す
 
+* 手順 1〜3（設定・ロック・起動要因の判定）は lifespan の中でなく、uvicorn を起動する前に `app04 serve` が行う。lifespan で失敗すると uvicorn の終了コードが 3 になり、「取れなければ 1」を守れないため（P1 で変更）。契約シナリオは一時ディレクトリを状態ディレクトリに使う
+
 ### 停止の順序
 
 1. 新しい要求の受付を止める（API は 503）
@@ -115,15 +117,19 @@ external/iot-common-spec/   submodule（v0.2.7）
 
 ### reset\_reason の判定（D2）
 
-| 前回の印 | OS の boot\_id | reset\_reason | platform\_reason |
-| --- | --- | --- | --- |
-| ある | どれでも | software | clean\_shutdown\_marker |
-| ない | 前回の記録がない | power\_on | first\_boot |
-| ない | 前回と違う | power\_on | new\_os\_boot |
-| ない | 前回と同じ | watchdog | same\_os\_boot |
+上から順に当てはめる。作品03 v0.9.6 の表（作品03 詳細設計 第4章、`ResetReason.h`）と同じ値・同じ順番（OQ-5）。
 
-- OS の boot\_id は Linux では `/proc/sys/kernel/random/boot_id`、macOS では `sysctl -n kern.boottime` の文字列。取れないときは「前回と違う」とみなす
-- 印と OS の boot\_id のファイルが壊れていても起動は止めず、warning をログに出して power\_on とする
+| 前回の印 | 前回の OS の boot\_id | いまの OS の boot\_id | reset\_reason | platform\_reason |
+| --- | --- | --- | --- | --- |
+| ある | — | — | software | clean\_shutdown\_marker |
+| ない | 読めない（空・壊れている・通常ファイルでない・印の有無が読めない） | — | unknown | record\_unreadable |
+| ない | 無い（初回） | — | power\_on | no\_previous\_record |
+| ない | ある | 読めない | unknown | os\_boot\_id\_unreadable |
+| ない | ある | 前回と同じ | watchdog | same\_os\_boot |
+| ない | ある | 前回と違う | power\_on | new\_os\_boot |
+
+- OS の boot\_id は Linux では `/proc/sys/kernel/random/boot_id`、macOS では `sysctl -n kern.boottime` の文字列。取れないときは os\_boot\_id\_unreadable（unknown）
+- 印と OS の boot\_id のファイルが壊れていても起動は止めず、warning をログに出して record\_unreadable（unknown）とする
 - 判定は `domain/boot.py` の純粋な関数、ファイルの読み書きは `adapters/system/boot_record.py`。OS の boot\_id の取得は注入できるようにし、テストでは固定値を渡す
 - platform\_reason の値は作品03に合わせる（結合テスト S4b と同じ観点で確かめられる）
 
@@ -494,7 +500,8 @@ P6 のあと、iot-system-integration の P5 で本物の作品04を結合する
 
 | # | 論点 | 選択肢 | 推奨 | 状態 |
 | --- | --- | --- | --- | --- |
-| OQ-1 | CLOCK\_SKEW の発行元（第6章が「03、04」としていた） | A：04 は MQTT に出さず記録と /health だけ／B：app-01 名義で出す | A | 決定（2026-12-11、io、共通仕様 v0.2.8 #65）：A。gw-01 自身の時刻ずれは作品04の記録と画面で見えるようにする。キットの no\_clock\_skew\_event を P2 以降の完了条件に入れる |
+| OQ-1 | CLOCK\_SKEW の発行元（第6章が「03、04」としていた） | A：04 は MQTT に出さず記録と /health だけ／B：app-01 名義で出す | A | 決定（2026-12-11、io、共通仕様 v0.2.8 #65）：A。gw-01 自身の時刻ずれは作品04の記録と画面で見えるようにする。キットの no\_clock\_skew\_event を完了条件に入れる |
 | OQ-2 | 週次レポートの PDF（D5 で本版は作らない） | WeasyPrint／kaleido／作らない | 実機フェーズで Raspberry Pi への導入負荷を見てから決める | 実機フェーズ |
 | OQ-3 | 画面の SSE（D6 で本版はポーリング） | SSE／ポーリングのまま | ポーリングのまま。実機で負荷が問題になれば見直す | 実機フェーズ |
 | OQ-4 | 作品03が出す CLOCK\_SKEW の detail（v0.9.6 は {device\_id, ts}）が共通仕様にない。画面で「どの機器がずれたか」を出すには項目の定めが要る | A：v0.2.9 で detail を {device\_id, ts}（任意項目）と定め、Schema の CLOCK\_SKEW の分岐で検査する／B：定めず、画面は生の JSON を出すだけ | A。作品03の現行の値をそのまま採れば変更は最小。決まるまでは B の表示にとどめる | 未決（v0.2.9 の候補） |
+| OQ-5 | 第3章は「platform\_reason は作品03に合わせる」としながら、表の値（first\_boot）と、記録・OS の boot\_id が読めないときの扱いが作品03と違っていた（P1 で発見） | A：reset\_reason は第3章のまま、名前だけそろえる／B：作品03 v0.9.6 の6行の表をそのまま採る（読めないときは unknown） | B | 決定（2026-12-12、io）：B。第3章の表を6行に直した。P2 の最初に実装を直す |
