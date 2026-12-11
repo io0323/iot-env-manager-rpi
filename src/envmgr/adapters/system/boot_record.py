@@ -4,7 +4,7 @@
   前の印で software と誤らないため）
 - `os-boot-id`：起動時に、書き換える前に前回の値を読み、いまの OS の boot_id を書く
 - 書いたら fsync する（一時ファイル → fsync → rename → ディレクトリを fsync）
-- ファイルが壊れていても起動は止めず、warning をログに出して power_on とする
+- ファイルが壊れていても起動は止めず、warning をログに出して「記録が読めない」とする（OQ-5）
 """
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 from envmgr.constants import (
@@ -27,9 +27,9 @@ from envmgr.constants import (
     OS_BOOT_ID_FILE_NAME,
     OS_BOOT_ID_MAX_LENGTH,
 )
-from envmgr.domain.boot import BootDecision, decide_reset_reason
+from envmgr.domain.boot import ResetEvidence
 
-__all__ = ["BootEvidence", "BootRecord", "OsBootIdReader", "read_os_boot_id"]
+__all__ = ["BootRecord", "OsBootIdReader", "read_os_boot_id"]
 
 logger = logging.getLogger(__name__)
 
@@ -58,23 +58,8 @@ def read_os_boot_id() -> str | None:
             return _clean_line(result.stdout)
         return _clean_line(Path(LINUX_OS_BOOT_ID_PATH).read_text(encoding="utf-8"))
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        logger.warning("OS の boot_id を取れない（前回と違うとみなす）: %s", exc)
+        logger.warning("OS の boot_id を読めない: %s", exc)
         return None
-
-
-@dataclass(frozen=True)
-class BootEvidence:
-    """起動時に読んだ記録。corrupt なら印・前回の値は使わない（power_on にする）。"""
-
-    marker_present: bool
-    prev_os_boot_id: str | None
-    cur_os_boot_id: str | None
-    corrupt: bool = False
-
-    def decide(self) -> BootDecision:
-        if self.corrupt:
-            return decide_reset_reason(False, None, self.cur_os_boot_id)
-        return decide_reset_reason(self.marker_present, self.prev_os_boot_id, self.cur_os_boot_id)
 
 
 class BootRecord:
@@ -92,44 +77,39 @@ class BootRecord:
 
     # ------------------------------------------------------------ 起動時
 
-    def consume(self) -> BootEvidence:
-        """印と前回の OS の boot_id を読み、印を消し、いまの OS の boot_id を書く。"""
-        corrupt = False
+    def consume(self) -> ResetEvidence:
+        """印の有無と前回の OS の boot_id を読み、印を消し、いまの OS の boot_id を書く。"""
+        unreadable = False
         marker_present = False
-        marker = self.marker_path
-        if marker.exists() or marker.is_symlink():
-            try:
-                content = marker.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                logger.warning("正常停止の印を読めない（power_on とする）: %s: %s", marker, exc)
-                corrupt = True
-            else:
-                if content == CLEAN_SHUTDOWN_MARKER_CONTENT:
-                    marker_present = True
-                else:
-                    logger.warning("正常停止の印が壊れている（power_on とする）: %s", marker)
-                    corrupt = True
-            self._remove(marker)
+        try:
+            os.stat(self.marker_path)
+            marker_present = True  # 作品03 と同じく、中身でなく有無で決める
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("正常停止の印の有無を読めない: %s: %s", self.marker_path, exc)
+            unreadable = True
 
-        prev: str | None = None
+        previous: str | None = None
         path = self.os_boot_id_path
-        if path.exists() or path.is_symlink():
-            try:
-                prev = _clean_line(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError) as exc:
-                logger.warning(
-                    "前回の OS の boot_id を読めない（power_on とする）: %s: %s", path, exc
-                )
-                corrupt = True
-            else:
-                if prev is None:
-                    logger.warning("前回の OS の boot_id が壊れている（power_on とする）: %s", path)
-                    corrupt = True
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                raise OSError("通常のファイルではない")
+            previous = _clean_line(path.read_text(encoding="utf-8"))
+            if previous is None:
+                raise OSError("空か、形が違う")
+        except FileNotFoundError:
+            pass  # 初回
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("前回の OS の boot_id の記録を読めない: %s: %s", path, exc)
+            unreadable = True
 
-        cur = self._os_boot_id()
-        if cur is not None:
-            self._write_durably(path, cur + "\n")
-        return BootEvidence(marker_present, None if corrupt else prev, cur, corrupt)
+        current = self._os_boot_id()
+        if marker_present:
+            self._remove(self.marker_path)
+        if current is not None:
+            self._write_durably(path, current + "\n")
+        return ResetEvidence(marker_present, unreadable, previous, current)
 
     # ------------------------------------------------------------ 停止時
 

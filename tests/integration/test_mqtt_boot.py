@@ -202,7 +202,10 @@ async def test_boot_once_after_online(app: Container, observer: Observer) -> Non
     boot = observer.boots()[0]
     assert first_online < own.index(boot), "BOOT が state(online) より先に来た"
     assert online[0].retain or online[0].message["payload"]["status"] == "online"
-    assert boot.payload["detail"] == {"reset_reason": "power_on", "platform_reason": "first_boot"}
+    assert boot.payload["detail"] == {
+        "reset_reason": "power_on",
+        "platform_reason": "no_previous_record",
+    }
     assert boot.message["boot_id"] == app.boot_id == online[0].message["boot_id"]
     assert (online[0].message["seq"], boot.message["seq"]) == (0, 0)
 

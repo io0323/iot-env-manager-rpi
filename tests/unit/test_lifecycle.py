@@ -39,7 +39,7 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed_port: int) 
 
 async def test_start_and_stop_write_marker_and_release_lock(settings: Settings) -> None:
     container = build_container(settings, os_boot_id=lambda: "os-1")
-    assert container.boot == BootDecision("power_on", "first_boot")
+    assert container.boot == BootDecision("power_on", "no_previous_record")
     assert container.lock is not None and container.lock.held
     with pytest.raises(LockHeldError):
         build_container(settings, os_boot_id=lambda: "os-1")

@@ -32,7 +32,7 @@ from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_
 from envmgr.adapters.system.process_lock import ProcessLock
 from envmgr.config import Settings
 from envmgr.constants import DEVICE_ID, PACKAGE_NAME, STATE_MODE
-from envmgr.domain.boot import BootDecision
+from envmgr.domain.boot import BootDecision, decide_reset_reason
 from envmgr.services.ingestor import Ingestor
 from envmgr.services.registry import DeviceRegistry
 
@@ -117,7 +117,7 @@ def build_container(
     lock.acquire()
     try:
         boot_record = BootRecord(settings.state_dir, os_boot_id)
-        boot = boot_record.consume().decide()
+        boot = decide_reset_reason(boot_record.consume())
         logger.info(
             "起動: reset_reason=%s platform_reason=%s", boot.reset_reason, boot.platform_reason
         )

@@ -34,7 +34,7 @@ LOCK_FILE_NAME: Final = "app04.lock"
 CLEAN_SHUTDOWN_MARKER_NAME: Final = "clean-shutdown"
 OS_BOOT_ID_FILE_NAME: Final = "os-boot-id"
 CLEAN_SHUTDOWN_MARKER_CONTENT: Final = "clean\n"
-"""正常停止の印の中身。これ以外の中身は「壊れている」とみなす。"""
+"""正常停止の印の中身。判定には使わない（有無だけを見る）。"""
 OS_BOOT_ID_MAX_LENGTH: Final = 256
 """os-boot-id の1行の長さの上限。超えるもの・空のものは「壊れている」とみなす。"""
 LINUX_OS_BOOT_ID_PATH: Final = "/proc/sys/kernel/random/boot_id"
