@@ -128,6 +128,53 @@ async def test_stop_writes_out_the_queue_and_start_restores_it(settings: Setting
         await again.stop()
 
 
+async def test_aggregates_span_a_stop(settings: Settings) -> None:
+    """停止をまたいでも、停止の直前に受けた値が 1m・1h の集約に入る（OQ-7）。"""
+    clock = virtual_clock()
+    device = builder("mcu-cpp-01", clock)
+
+    async def run(values: list[float]) -> None:
+        container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+        await container.start()
+        for value in values:
+            message = build(device, "telemetry", {"readings": [reading("temp_air", value)]})
+            container.ingestor.handle(
+                topic("mcu-cpp-01", "telemetry"), encode(message), clock.now()
+            )
+            clock.advance(60)
+        await container.stop()
+
+    await run([10.0, 20.0])
+    clock.advance(timedelta(hours=5))
+    await run([60.0])
+    clock.advance(timedelta(hours=5))
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    try:
+        for resolution in ("1m", "1h"):
+            summary = await container.repository.summarize(
+                "mcu-cpp-01", "temp_air", T0, clock.now(), resolution
+            )
+            assert (summary.count, summary.mean) == (3, 30.0), resolution
+    finally:
+        await container.stop()
+
+
+async def test_failed_catch_up_does_not_stop_the_start(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    container = build_container(settings, os_boot_id=lambda: "os-1")
+
+    async def fail(_: object) -> None:
+        raise RuntimeError("だめ")
+
+    monkeypatch.setattr(container.maintenance, "catch_up", fail)
+    await container.start()
+    assert container.maintenance.scheduler.running
+    await container.stop()
+    assert "集計し直しに失敗" in caplog.text
+
+
 async def _nothing(_: AsyncConnection) -> None:
     return None
 

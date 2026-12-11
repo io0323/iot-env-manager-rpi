@@ -8,7 +8,8 @@
 4. BootRecord を読み、reset_reason を決める（印は読んだら消す）
 5. 保持（P3）
 6. boot_id を作り、EnvelopeBuilder と SeqCounter を用意する
-7〜8. 保存済みの状態を読み戻し、DbWriter と定期処理を動かしてから MqttLink を起動する
+7〜8. 保存済みの状態を読み戻し、DbWriter を動かして、止まっていた間の集約を集計し直す（OQ-7）。
+   そのあと定期処理を始めてから MqttLink を起動する
    （LWT → state(online) → BOOT → 購読）。受け取った電文をすぐ保存できるよう、書き手を先に動かす
 
 停止：定期処理を止める → DbWriter の待ち行列を書き切る → state(offline、retain) を発行して切断
@@ -108,6 +109,11 @@ class Container:
             await self._dispose()
             raise
         self.writer.start()
+        try:
+            await self.maintenance.catch_up(self.clock.now())
+        except Exception:
+            # 集約は欠けたままになるが、取り込みを始めることを優先する（DbWriter が再試行した後）
+            logger.exception("起動時の集約の集計し直しに失敗した")
         self.maintenance.start()
         if isinstance(self.link, MqttLink):
             self.link.start()

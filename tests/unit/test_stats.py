@@ -7,7 +7,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from envmgr.domain.access import allows, as_role, hash_token
-from envmgr.domain.stats import Summary, choose_resolution, hour_window, minute_window
+from envmgr.domain.stats import (
+    Summary,
+    catch_up_hours_from,
+    catch_up_minutes_from,
+    choose_resolution,
+    hour_window,
+    minute_window,
+)
 from tests.helpers import T0
 
 
@@ -47,6 +54,22 @@ def test_windows_are_aligned_and_exclude_the_current_bucket() -> None:
     # 時差が30分の地域の時刻で渡しても、UTC の区切りになる
     local = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
     assert hour_window(local) == hour_window(now)
+
+
+def test_catch_up_starts_before_the_last_bucket() -> None:
+    """1分集約は最後の区間の10分前から、1時間集約は2時間前から（OQ-7）。"""
+    now = T0 + timedelta(hours=5, seconds=30)
+    assert catch_up_minutes_from(T0, now) == T0 - timedelta(minutes=10)
+    assert catch_up_hours_from(T0, None) == T0 - timedelta(hours=2)
+    # raw の保持期間（7日）より前は除く。途中で切れる分も除く
+    assert catch_up_minutes_from(T0 - timedelta(days=30), T0) == T0 - timedelta(days=7)
+    half = T0 + timedelta(seconds=30)
+    from_next = T0 - timedelta(days=7) + timedelta(minutes=1)
+    assert catch_up_minutes_from(T0 - timedelta(days=30), half) == from_next
+    # 集約がまだ1つもない
+    assert catch_up_minutes_from(None, T0) == T0 - timedelta(days=7)
+    assert catch_up_hours_from(None, T0 + timedelta(minutes=34)) == T0
+    assert catch_up_hours_from(None, None) is None
 
 
 def test_stddev_never_goes_negative_by_rounding() -> None:

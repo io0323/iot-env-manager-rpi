@@ -18,7 +18,15 @@ from envmgr.constants import (
     RETENTION_RAW_DAYS,
 )
 
-__all__ = ["Resolution", "Summary", "choose_resolution", "hour_window", "minute_window"]
+__all__ = [
+    "Resolution",
+    "Summary",
+    "catch_up_hours_from",
+    "catch_up_minutes_from",
+    "choose_resolution",
+    "hour_window",
+    "minute_window",
+]
 
 Resolution = Literal["raw", "1m", "1h"]
 
@@ -71,3 +79,27 @@ def hour_window(now: datetime) -> tuple[datetime, datetime]:
     """1時間集約の対象：いまの時を含まない、直前の2時間 [start, end)。"""
     end = ensure_utc(now).replace(minute=0, second=0, microsecond=0)
     return end - timedelta(hours=AGGREGATE_1H_LOOKBACK_H), end
+
+
+def catch_up_minutes_from(last: datetime | None, now: datetime) -> datetime:
+    """起動時の1分集約の集計し直しの始まり（OQ-7）。last は readings_1m の最後の区間の始まり。
+
+    最後の区間の10分前から。集約が1つもなければ raw の保持期間（7日）の始まりから。保持期間より前は
+    raw が一部だけ消えていることがあるので除き、途中で切れる分も避ける（分の区切りに切り上げる）。
+    """
+    limit = ensure_utc(now) - timedelta(days=RETENTION_RAW_DAYS)
+    floor = limit.replace(second=0, microsecond=0)
+    oldest = floor if floor == limit else floor + timedelta(minutes=1)
+    if last is None:
+        return oldest
+    return max(oldest, last - timedelta(minutes=AGGREGATE_1M_LOOKBACK_MIN))
+
+
+def catch_up_hours_from(last: datetime | None, first_minute: datetime | None) -> datetime | None:
+    """起動時の1時間集約の集計し直しの始まり（OQ-7）。last は readings_1h の最後の区間の始まり。
+
+    最後の区間の2時間前から。1つもなければ readings_1m の最初の区間から（それも無ければ None）。
+    """
+    if last is not None:
+        return last - timedelta(hours=AGGREGATE_1H_LOOKBACK_H)
+    return None if first_minute is None else first_minute.replace(minute=0)

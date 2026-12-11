@@ -213,6 +213,64 @@ async def test_jst_and_utc_day_boundaries(
     assert whole.count == 5  # JST の 12-13：JST 0時の2件と、UTC 0時（JST 9時）の3件
 
 
+# ---------------------------------------------------------------- 起動時の集計し直し（OQ-7）
+
+
+async def test_catch_up_fills_what_a_stop_left_out(
+    store: SqliteStore, repository: SqliteRepository, maintenance: Maintenance
+) -> None:
+    """停止の直前の raw は、10分（1h は2時間）を超えて止まると、いつもの集約では拾えない。"""
+    rows = [make_reading(at(i * 30), float(i % 7)) for i in range(2 * 60 * 3)]  # 3時間分
+    last_minute, stopped = T0 + timedelta(hours=2, minutes=50), T0 + 3 * HOUR
+    await store.write_batch(rows[: 2 * 170])
+    for minute in range(10, 171, 10):
+        await maintenance.aggregate_minutes(T0 + minute * MINUTE)
+    for hour in (1, 2):
+        await maintenance.aggregate_hours(T0 + hour * HOUR)
+    await store.write_batch(rows[2 * 170 :])  # 最後の集約のあと、止まるまでに受けた値
+
+    restarted = stopped + 5 * HOUR
+    await maintenance.aggregate_minutes(restarted)
+    await maintenance.aggregate_hours(restarted)
+    missing = await repository.summarize(CPP, "temp_air", last_minute, stopped, "1m")
+    assert missing.count == 0  # いつもの集約だけでは欠けたまま
+
+    await maintenance.catch_up(restarted)
+    raw = await repository.summarize(CPP, "temp_air", T0, restarted, "raw")
+    assert raw.count == len(rows)
+    for resolution in ("1m", "1h"):
+        assert await repository.summarize(CPP, "temp_air", T0, restarted, resolution) == raw
+
+
+async def test_catch_up_leaves_buckets_older_than_raw(
+    store: SqliteStore, repository: SqliteRepository, maintenance: Maintenance
+) -> None:
+    """raw の保持期間（7日）より前の区間は、raw が一部しか残っていなくても作り直さない。"""
+    now = T0 + timedelta(seconds=30)
+    edge = T0 - 7 * DAY  # この分の途中（30秒目）が、ちょうど7日前
+    await store.write_batch([make_reading(edge + timedelta(seconds=i)) for i in (0, 20, 40, 60)])
+    await maintenance.aggregate_minutes(edge + MINUTE)
+    await store.transaction(lambda conn: delete_expired(conn, "readings_raw", now))
+    await maintenance.catch_up(now)
+    points = await minutes(repository, edge - DAY, now)
+    # 最初の分の raw は1件しか残っていないが、集約の3件はそのまま
+    assert [(p.ts, p.count) for p in points] == [(edge, 3), (edge + MINUTE, 1)]
+
+
+async def test_catch_up_on_an_empty_db_and_without_buckets(
+    store: SqliteStore, repository: SqliteRepository, maintenance: Maintenance
+) -> None:
+    await maintenance.catch_up(T0)
+    assert await minutes(repository, T0 - 30 * DAY, T0) == []
+
+    old = [make_reading(T0 - 6 * DAY + i * HOUR, 1.0) for i in range(72)]
+    await store.write_batch(old)
+    await maintenance.catch_up(T0)  # 集約が1つもなければ、残っている raw の全部から
+    for resolution in ("1m", "1h"):
+        points = await repository.bucket_points(CPP, "temp_air", T0 - 7 * DAY, T0, resolution)
+        assert [p.ts for p in points] == [r.ts for r in old]
+
+
 # ---------------------------------------------------------------- 保持
 
 

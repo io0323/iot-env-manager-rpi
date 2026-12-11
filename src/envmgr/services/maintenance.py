@@ -7,7 +7,8 @@ DB への書き込みはすべて DbWriter.submit を通す。
 from __future__ import annotations
 
 import logging
-from datetime import datetime, tzinfo
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, tzinfo
 from functools import partial
 from typing import Any, Final
 
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from envmgr.adapters.db.maintenance import (
     aggregate_1h,
     aggregate_1m,
+    bucket_range,
     delete_expired,
     expire_targets,
     incremental_vacuum,
@@ -30,7 +32,12 @@ from envmgr.constants import (
     RETENTION_AT_HOUR,
     STALE_CHECK_INTERVAL_S,
 )
-from envmgr.domain.stats import hour_window, minute_window
+from envmgr.domain.stats import (
+    catch_up_hours_from,
+    catch_up_minutes_from,
+    hour_window,
+    minute_window,
+)
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.writer import DbWriter
 
@@ -43,6 +50,22 @@ _JOB_OPTIONS: Final[dict[str, Any]] = {
     "max_instances": 1,
     "misfire_grace_time": None,  # 遅れても飛ばさない
 }
+
+
+type _Aggregate = Callable[[AsyncConnection, datetime, datetime], Awaitable[None]]
+
+_CATCH_UP_STEP: Final = timedelta(days=1)
+"""集計し直しの1トランザクションの長さ。途中で止まっても、次の起動で続きから始められる。"""
+
+
+async def _bucket_range(table: str, conn: AsyncConnection) -> tuple[datetime, datetime] | None:
+    return await bucket_range(conn, table)
+
+
+async def _run_aggregate(
+    aggregate: _Aggregate, start: datetime, end: datetime, conn: AsyncConnection
+) -> None:
+    await aggregate(conn, start, end)
 
 
 async def _delete(table: str, now: datetime, conn: AsyncConnection) -> int:
@@ -101,6 +124,34 @@ class Maintenance:
         """直前の2時間を readings_1m から集計し直す。"""
         start, end = hour_window(now)
         await self._writer.submit(lambda conn: aggregate_1h(conn, start, end))
+
+    async def catch_up(self, now: datetime) -> None:
+        """止まっていた間に集約できなかった値を集計し直す（OQ-7）。
+
+        起動時に、定期処理を始める前に一度だけ呼ぶ（定期処理が新しい区間を作ると、最後の区間から
+        欠けの始まりが分からなくなる）。集約は何度実行しても同じ結果なので、重なっても害はない。
+        いまの分・いまの時は、いつもの定期処理に任せる。
+        """
+        minutes = await self._writer.submit(partial(_bucket_range, "readings_1m"))
+        start = catch_up_minutes_from(None if minutes is None else minutes[1], now)
+        await self._aggregate_in_steps(aggregate_1m, start, minute_window(now)[1])
+
+        minutes = await self._writer.submit(partial(_bucket_range, "readings_1m"))
+        hours = await self._writer.submit(partial(_bucket_range, "readings_1h"))
+        hour_start = catch_up_hours_from(
+            None if hours is None else hours[1], None if minutes is None else minutes[0]
+        )
+        if hour_start is not None:
+            await self._aggregate_in_steps(aggregate_1h, hour_start, hour_window(now)[1])
+        logger.info("集約を集計し直した: 1分 %s から、1時間 %s から", start, hour_start)
+
+    async def _aggregate_in_steps(
+        self, aggregate: _Aggregate, start: datetime, end: datetime
+    ) -> None:
+        while start < end:
+            step_end = min(start + _CATCH_UP_STEP, end)
+            await self._writer.submit(partial(_run_aggregate, aggregate, start, step_end))
+            start = step_end
 
     async def expire(self, now: datetime) -> None:
         """保持期間を過ぎた行を消し、空いたページを返す。テーブルごとに別のトランザクション。"""

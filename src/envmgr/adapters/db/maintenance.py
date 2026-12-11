@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import Table, delete, select, text, tuple_
+from sqlalchemy import Table, delete, func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from envmgr.adapters.db.models import (
@@ -19,7 +19,7 @@ from envmgr.adapters.db.models import (
     Reading1m,
     ReadingRaw,
 )
-from envmgr.adapters.db.time import to_ms
+from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.constants import (
     HOUR_MS,
     MINUTE_MS,
@@ -33,6 +33,7 @@ from envmgr.constants import (
 __all__ = [
     "aggregate_1h",
     "aggregate_1m",
+    "bucket_range",
     "delete_expired",
     "expire_targets",
     "incremental_vacuum",
@@ -89,6 +90,22 @@ async def series_of(conn: AsyncConnection, table: Table) -> list[tuple[str, str]
         if row is None:
             return found
         found.append((row[0], row[1]))
+
+
+async def bucket_range(conn: AsyncConnection, table_name: str) -> tuple[datetime, datetime] | None:
+    """集約のテーブルにある最初と最後の区間の始まり。1行もなければ None。"""
+    table = Base.metadata.tables[table_name]
+    edges: list[int] = []
+    for device_id, channel in await series_of(conn, table):
+        for edge in (func.min, func.max):  # 片方ずつなら、主キーの端を引くだけで済む
+            value = await conn.scalar(
+                select(edge(table.c.bucket_ts)).where(
+                    table.c.device_id == device_id, table.c.channel == channel
+                )
+            )
+            assert value is not None
+            edges.append(value)
+    return (from_ms(min(edges)), from_ms(max(edges))) if edges else None
 
 
 async def _aggregate(

@@ -133,6 +133,8 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_maintenance.py::test_late_arrival_within_ten_minutes_is_picked_up・test_current_minute_and_hour_are_left_for_the_next_run | 10分前までの遅延到着を拾う。途中の分・時は次の回に回す | 詳細 第5章 |
 | test_maintenance.py::test_running_twice_changes_nothing | 何度実行しても同じ結果 | 詳細 第5章 |
 | test_maintenance.py::test_jst_and_utc_day_boundaries | JST の0時・UTC の0時をまたぐ日の統計 | 詳細 第5章 |
+| test_maintenance.py::test_catch_up_*・test_stats.py::test_catch_up_starts_before_the_last_bucket | 起動時に、1m は最後の区間の10分前から raw で、1h は2時間前から 1m で集計し直す。raw の保持期間より前の区間は作り直さない。集約がまだないとき | OQ-7 |
+| test_lifecycle.py::test_aggregates_span_a_stop・test_failed_catch_up_does_not_stop_the_start | 停止をまたいでも、停止の直前の値が 1m・1h に入る。集計し直しに失敗しても起動は続ける | OQ-7 |
 | test_maintenance.py::test_retention_boundaries・test_expire_returns_free_pages | 7日・90日・2年・1年の境界。空いたページを返す | 詳細 第5章、NFR-03 |
 | test_maintenance.py::test_schedule_in_asia_tokyo・test_series_of_lists_every_pair | 定期処理の時刻（Asia/Tokyo）、系列の一覧 | 詳細 第4章・第5章 |
 | test_seed_history.py | 同じ種で同じデータ、実行した時刻によらない値、保持の形どおりのテーブル、日周・昼夜・給水の形、実際の値を上書きしない、系列の一覧、自前のシナリオ | 詳細 第10章、FR-13、共通 #53 |
