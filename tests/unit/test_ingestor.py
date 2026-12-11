@@ -90,6 +90,18 @@ def test_1_json_invalid(ingestor: Ingestor, clock: VirtualClock, payload: bytes)
     )
 
 
+@pytest.mark.parametrize(
+    "number", ["NaN", "Infinity", "-Infinity", "1e999", "1" + "0" * 400, "9" * 5000]
+)
+def test_1_numbers_that_cannot_be_stored_are_json_invalid(
+    ingestor: Ingestor, clock: VirtualClock, number: str
+) -> None:
+    """1件の NaN などで、同じバッチのほかの計測値が書けなくなるのを防ぐ。"""
+    message = build(builder(CPP, clock), "telemetry", {"readings": [reading("temp_air", 12345.5)]})
+    payload = encode(message).replace(b"12345.5", number.encode())
+    assert ingestor.handle(topic(CPP, "telemetry"), payload, clock.now()).dropped == "json_invalid"
+
+
 def test_2_schema_invalid(ingestor: Ingestor, clock: VirtualClock) -> None:
     message = build(builder(CPP, clock), "telemetry", telemetry())
     del message["boot_id"]

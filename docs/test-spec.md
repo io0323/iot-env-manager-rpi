@@ -99,6 +99,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | テスト | 確かめること | 根拠 |
 |---|---|---|
 | test_quality_records.py::test_telemetry_becomes_readings_and_actuators・test_event_and_state_are_stored | telemetry → 計測値（quality・unit・received_at・boot_id）と出力、event → events、state → devices | 詳細 第4章、FR-01・FR-02 |
+| test_ingestor.py::test_1_numbers_that_cannot_be_stored_are_json_invalid | NaN・Infinity・倍精度に収まらない数を含む電文は json_invalid（1件のために同じバッチの計測値が書けなくなるのを防ぐ） | 詳細 第4章、共通 第5章 |
 | test_quality_records.py::test_dropped_and_own_messages_are_not_stored | 捨てた電文と自分の電文は保存しない | 詳細 第4章 |
 | test_quality_records.py::test_late_reading_does_not_update_latest | 遅延到着は時系列に残し、最新値を更新しない | 詳細 第4章、共通 第5章 |
 | test_quality_records.py::test_clock_skew_is_recorded_once_an_hour | 時刻ずれは件数を毎回数え、clock_skew_findings は同一機器1時間に1行。orig_ts を残す | 詳細 第4章・第5章、共通 v0.2.8 #65 |

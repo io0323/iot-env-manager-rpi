@@ -21,11 +21,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from iotspec.constants import (
     CLOCK_SKEW_EVENT_INTERVAL_S,
@@ -129,6 +130,27 @@ def parse_topic(topic: str) -> tuple[str, str, str] | None:
     return parts[2], parts[3], kind
 
 
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"有限の数ではない: {text[:32]}")
+    return value
+
+
+def _finite_int(text: str) -> int:
+    _finite(text)
+    return int(text)
+
+
+def _load_json(payload: bytes) -> Any:
+    """JSON として読む。NaN・Infinity（JSON の文法にない）と、倍精度に収まらない数は ValueError。
+
+    json.loads の既定はこれらを受け入れるが、DB と応答の JSON に入れられず、1件のために
+    同じバッチのほかの計測値まで書けなくなる。
+    """
+    return json.loads(payload, parse_constant=_finite, parse_float=_finite, parse_int=_finite_int)
+
+
 @dataclass(frozen=True)
 class IngestResult:
     """1通の判定の結果。dropped が None なら受け入れた。"""
@@ -230,8 +252,8 @@ class Ingestor:
 
         # 1. JSON
         try:
-            message = json.loads(payload)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            message = _load_json(payload)
+        except (ValueError, RecursionError) as exc:
             return self._drop("json_invalid", topic, exc)
 
         # 2. Schema
