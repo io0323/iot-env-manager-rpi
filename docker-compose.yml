@@ -1,0 +1,12 @@
+# 開発・テスト用の Mosquitto（共通仕様の deploy/mosquitto の設定と ACL を使う）。
+# 先にパスワードファイルを作る（make mosquitto が行う）：
+#   IOTSPEC_MQTT_PASSWORD=... external/iot-common-spec/deploy/mosquitto/gen_passwd.sh
+#   docker compose up -d mosquitto
+# ホスト側のポートは MQTT_HOST_PORT（既定 1883）。手元で 1883 が使われていれば別の番号にする。
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "${MQTT_HOST_PORT:-1883}:1883"
+    volumes:
+      - ./external/iot-common-spec/deploy/mosquitto:/mosquitto/config:ro

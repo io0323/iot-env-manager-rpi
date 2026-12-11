@@ -1,0 +1,101 @@
+"""テストの共通部品：電文の組み立て、条件待ち、偽物の MqttLink。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from iotspec.clock import Clock, VirtualClock, format_ts
+from iotspec.envelope import EnvelopeBuilder, SeqCounter
+
+T0 = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+"""テストの基準時刻（UTC）。"""
+SITE = "home"
+
+
+def virtual_clock(start: datetime = T0) -> VirtualClock:
+    return VirtualClock(start)
+
+
+def builder(device_id: str, clock: Clock, boot_id: str = "0000000a") -> EnvelopeBuilder:
+    return EnvelopeBuilder(device_id, clock, SeqCounter(boot_id))
+
+
+def topic(device_id: str, kind: str, site: str = SITE) -> str:
+    return f"iot/v1/{site}/{device_id}/{kind}"
+
+
+def encode(message: Mapping[str, Any]) -> bytes:
+    return json.dumps(message).encode()
+
+
+def build(
+    b: EnvelopeBuilder,
+    kind: str,
+    payload: Mapping[str, Any],
+    *,
+    ts: datetime | None = None,
+    ts_source: str = "device",
+    seq: int | None = None,
+) -> dict[str, Any]:
+    """エンベロープを組み立てて dict で返す（seq・ts は上書きできる）。"""
+    message = b.build(kind, payload).to_dict()
+    if ts is not None:
+        message["ts"] = format_ts(ts)
+    if seq is not None:
+        message["seq"] = seq
+    message["ts_source"] = ts_source
+    return message
+
+
+def reading(
+    channel: str, value: float, unit: str = "degC", quality: str = "good"
+) -> dict[str, Any]:
+    return {"channel": channel, "value": value, "unit": unit, "quality": quality}
+
+
+def state_payload(
+    status: str = "online",
+    *,
+    channels: list[dict[str, Any]] | None = None,
+    actuators: list[dict[str, Any]] | None = None,
+    bridged_by: str | None = None,
+    mode: str = "auto",
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "status": status,
+        "mode": mode,
+        "channels": channels if channels is not None else [],
+        "actuators": actuators if actuators is not None else [],
+        "fw_version": "test",
+    }
+    if bridged_by is not None:
+        payload["bridged_by"] = bridged_by
+    return payload
+
+
+async def wait_until(
+    predicate: Callable[[], bool],
+    timeout: float = 10.0,  # noqa: ASYNC109 - 詳細設計 第11章の wait_until(pred, timeout)
+    interval: float = 0.02,
+) -> None:
+    """predicate が真になるまで待つ（上限 timeout 秒）。間に合わなければ AssertionError。"""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{timeout} 秒待っても条件が成り立たない")
+        await asyncio.sleep(interval)
+
+
+@dataclass
+class FakeLink:
+    """API テスト用の MqttLink の偽物（LinkStatus を満たす）。"""
+
+    connected: bool = True
+    last_received_at: datetime | None = None
+    boot_id: str = "1234abcd"

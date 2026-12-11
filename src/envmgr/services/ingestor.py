@@ -1,0 +1,259 @@
+"""Ingestor：受信した電文の検証と品質判定（詳細設計 第4章、共通仕様 第5章）。
+
+判定の順序：
+1. JSON として読めない → 捨てる（json_invalid）
+2. Schema 違反・未知の schema → 捨てる（schema_invalid）
+3. トピックの device_id・kind とエンベロープが合わない → 捨てる（topic_mismatch）
+4. status: offline の state → 重複・欠損・遅延の判定から外し、必ず受け入れる
+5. 重複（device_id, boot_id, kind, seq。発信元・kind ごとに直近1,024個）→ 捨てる（duplicates）
+6. 欠損：同じ boot_id 内の seq の飛びを数える（gaps）。値は捨てない
+7. 時刻ずれ：ts_source: device で受信時刻との差が±5分超 → ts を受信時刻に置き換え、
+   元の ts を orig_ts に残す（clock_skew）。CLOCK_SKEW は MQTT に発行しない（v0.2.8 #65）
+8. 遅延到着：ts が受信時刻より周期の3倍超（5分以内）過去 → 最新値を更新しない（late）
+9. 通ったものを種類ごとに処理する
+
+自分の電文（トピックの device_id が app-01。request/ack を除く）は判定の対象にしない。
+保存（DbWriter）は P2、request/ack の処理（RequestTracker）は P3。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Final, Literal, Protocol
+
+from iotspec.constants import (
+    KIND_EVENT,
+    KIND_REQUEST_ACK,
+    KIND_STATE,
+    KIND_TELEMETRY,
+    KINDS,
+    TOPIC_MAJOR_VERSION,
+    TOPIC_ROOT,
+    UINT32_MAX,
+)
+from iotspec.dedup import SeqDedupWindow, exempt_from_seq_checks
+from iotspec.envelope import Envelope, InvalidMessageError
+from iotspec.quality import classify_clock_skew, classify_late
+
+from envmgr.constants import DEVICE_ID
+from envmgr.services.registry import DeviceRegistry
+
+__all__ = [
+    "COUNTER_NAMES",
+    "IngestResult",
+    "Ingestor",
+    "LoggingRequestAckSink",
+    "RequestAckSink",
+    "parse_topic",
+]
+
+logger = logging.getLogger(__name__)
+
+DropReason = Literal["json_invalid", "schema_invalid", "topic_mismatch", "duplicates"]
+
+COUNTER_NAMES: Final[tuple[str, ...]] = (
+    "json_invalid",
+    "schema_invalid",
+    "topic_mismatch",
+    "duplicates",
+    "gaps",
+    "clock_skew",
+    "late",
+    "stale_transitions",
+    "queue_dropped",
+)
+"""/health に出す件数（第4章「件数の公開」）。
+
+stale_transitions と queue_dropped は P2 から数える（P1 は 0 のまま）。
+"""
+
+_SEQ_MODULO = UINT32_MAX + 1
+_HALF_SEQ_RANGE = _SEQ_MODULO // 2
+_SENDER_CHECKED_KINDS = frozenset({KIND_TELEMETRY, KIND_EVENT, KIND_STATE})
+"""トピックの device_id が発信元（エンベロープの device_id）であるべき kind（第2章）。"""
+
+
+class RequestAckSink(Protocol):
+    """request/ack の受け口。P3 で RequestTracker が実装する。"""
+
+    def on_request_ack(self, envelope: Envelope, received_at: datetime) -> None: ...
+
+
+class LoggingRequestAckSink:
+    """P1 の request/ack の受け口：ログに出して捨てる。"""
+
+    def on_request_ack(self, envelope: Envelope, received_at: datetime) -> None:
+        payload = envelope.payload
+        logger.info(
+            "request/ack を受信（P3 で RequestTracker に渡す）: request_id=%s status=%s reason=%s",
+            payload.get("request_id"),
+            payload.get("status"),
+            payload.get("reason"),
+        )
+
+
+def parse_topic(topic: str) -> tuple[str, str, str] | None:
+    """'iot/v1/{site}/{device_id}/{kind}' → (site, device_id, kind)。形が違えば None。"""
+    parts = topic.split("/")
+    if len(parts) < 5 or parts[0] != TOPIC_ROOT or parts[1] != TOPIC_MAJOR_VERSION:
+        return None
+    kind = "/".join(parts[4:])
+    if kind not in KINDS or not parts[2] or not parts[3]:
+        return None
+    return parts[2], parts[3], kind
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    """1通の判定の結果。dropped が None なら受け入れた。"""
+
+    envelope: Envelope | None = None
+    dropped: DropReason | None = None
+    own: bool = False
+    """自分の電文で、判定の対象にしなかった。"""
+    orig_ts: datetime | None = None
+    """時刻ずれで ts を置き換えたときの元の ts。"""
+    gaps: int = 0
+    late_channels: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def accepted(self) -> bool:
+        return self.envelope is not None and self.dropped is None
+
+
+class _GapCounter:
+    """発信元・kind ごとに、同じ boot_id の中で最後に見た seq を覚えて飛びを数える。"""
+
+    def __init__(self) -> None:
+        self._last: dict[tuple[str, str], tuple[str, int]] = {}
+
+    def observe(self, device_id: str, kind: str, boot_id: str, seq: int) -> int:
+        key = (device_id, kind)
+        previous = self._last.get(key)
+        if previous is None or previous[0] != boot_id:
+            self._last[key] = (boot_id, seq)
+            return 0
+        step = (seq - previous[1]) % _SEQ_MODULO
+        if step == 0 or step >= _HALF_SEQ_RANGE:
+            return 0  # 前より古い seq（順序の入れ替わり）。最後の値は進めない
+        self._last[key] = (boot_id, seq)
+        return step - 1
+
+
+class Ingestor:
+    def __init__(
+        self,
+        site: str,
+        registry: DeviceRegistry,
+        ack_sink: RequestAckSink | None = None,
+        *,
+        own_device_id: str = DEVICE_ID,
+    ) -> None:
+        self.site = site
+        self.registry = registry
+        self.ack_sink: RequestAckSink = (
+            ack_sink if ack_sink is not None else LoggingRequestAckSink()
+        )
+        self.own_device_id = own_device_id
+        self.counts: Counter[str] = Counter({name: 0 for name in COUNTER_NAMES})
+        self._dedup = SeqDedupWindow()
+        self._gaps = _GapCounter()
+
+    def snapshot_counts(self) -> dict[str, int]:
+        return {name: self.counts[name] for name in COUNTER_NAMES}
+
+    def _drop(self, reason: DropReason, topic: str, detail: object) -> IngestResult:
+        self.counts[reason] += 1
+        logger.debug("捨てた（%s）: topic=%s %s", reason, topic, detail)
+        return IngestResult(dropped=reason)
+
+    def handle(self, topic: str, payload: bytes, received_at: datetime) -> IngestResult:
+        parsed = parse_topic(topic)
+        if parsed is not None and parsed[1] == self.own_device_id and parsed[2] != KIND_REQUEST_ACK:
+            return IngestResult(own=True)
+
+        # 1. JSON
+        try:
+            message = json.loads(payload)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return self._drop("json_invalid", topic, exc)
+
+        # 2. Schema
+        if not isinstance(message, dict):
+            return self._drop("schema_invalid", topic, "JSON オブジェクトではない")
+        try:
+            envelope = Envelope.from_dict(message)
+        except InvalidMessageError as exc:
+            return self._drop("schema_invalid", topic, exc.errors)
+
+        # 3. トピックとエンベロープの一致
+        if parsed is None or parsed[0] != self.site or parsed[2] != envelope.kind:
+            return self._drop("topic_mismatch", topic, envelope.schema)
+        topic_device, kind = parsed[1], parsed[2]
+        if kind in _SENDER_CHECKED_KINDS and topic_device != envelope.device_id:
+            return self._drop("topic_mismatch", topic, envelope.device_id)
+        if kind == KIND_REQUEST_ACK and topic_device != self.own_device_id:
+            return self._drop("topic_mismatch", topic, topic_device)
+
+        # 4. offline の state は判定から外して必ず受け入れる
+        if exempt_from_seq_checks(message):
+            return self._dispatch(IngestResult(envelope=envelope), received_at)
+
+        # 5. 重複
+        if not self._dedup.accept(message, kind):
+            return self._drop("duplicates", topic, (envelope.device_id, envelope.seq))
+
+        # 6. 欠損
+        gaps = self._gaps.observe(envelope.device_id, kind, envelope.boot_id, envelope.seq)
+        self.counts["gaps"] += gaps
+
+        # 7. 時刻ずれ（ts を受信時刻に置き換え、元の ts を残す。MQTT には何も出さない）
+        orig_ts: datetime | None = None
+        if (
+            envelope.ts_source == "device"
+            and classify_clock_skew(envelope.ts, received_at) == "skew"
+        ):
+            orig_ts = envelope.ts
+            envelope = replace(envelope, ts=received_at, ts_source="gateway")
+            self.counts["clock_skew"] += 1
+            logger.debug(
+                "時刻ずれ: device_id=%s kind=%s ts=%s received_at=%s",
+                envelope.device_id,
+                kind,
+                orig_ts,
+                received_at,
+            )
+
+        # 8. 遅延到着（telemetry のチャネルごと。周期が分からないチャネルは判定しない）
+        late: set[str] = set()
+        if kind == KIND_TELEMETRY:
+            for reading in envelope.payload.get("readings", []):
+                channel = str(reading["channel"])
+                period = self.registry.period_ms(envelope.device_id, channel)
+                if period is not None and classify_late(envelope.ts, received_at, period) == "late":
+                    late.add(channel)
+                    self.counts["late"] += 1
+
+        result = IngestResult(
+            envelope=envelope, orig_ts=orig_ts, gaps=gaps, late_channels=frozenset(late)
+        )
+        return self._dispatch(result, received_at)
+
+    # 9. 種類ごとの処理
+    def _dispatch(self, result: IngestResult, received_at: datetime) -> IngestResult:
+        envelope = result.envelope
+        assert envelope is not None
+        kind = envelope.kind
+        if kind == KIND_TELEMETRY:
+            self.registry.apply_telemetry(envelope, received_at, result.late_channels)
+        elif kind == KIND_STATE:
+            self.registry.apply_state(envelope, received_at)
+        elif kind == KIND_EVENT:
+            self.registry.note_seen(envelope, received_at)
+        elif kind == KIND_REQUEST_ACK:
+            self.ack_sink.on_request_ack(envelope, received_at)
+        return result

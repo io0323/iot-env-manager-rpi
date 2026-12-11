@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+.DS_Store
+# 実行時の状態・DB・レポート
+/var/
+# 契約テストの結果
+contract-*.xml
+# 秘密（リポジトリに入れない）
+.env
