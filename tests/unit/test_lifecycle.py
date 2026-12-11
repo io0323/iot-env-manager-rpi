@@ -142,6 +142,28 @@ def test_pending_migration_stops_the_start(settings: Settings, tmp_path: Path) -
     container.lock.release()
 
 
+async def test_pending_migration_keeps_the_clean_shutdown_marker(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """移行を忘れて止まったあと、移行して起動すると watchdog でなく software（OQ-10）。"""
+    container = build_container(settings, os_boot_id=lambda: "os-1")
+    await container.start()
+    await container.stop()
+    marker = settings.state_dir / "clean-shutdown"
+    missing = settings.model_copy(update={"db_path": tmp_path / "none.db"})
+    for _ in range(2):  # 何度失敗しても消えない
+        with pytest.raises(MigrationError):
+            build_container(missing, os_boot_id=lambda: "os-2")
+        assert marker.exists()
+        assert (settings.state_dir / "os-boot-id").read_text() == "os-1\n"
+
+    again = build_container(settings, os_boot_id=lambda: "os-1")
+    assert again.boot == BootDecision("software", "clean_shutdown_marker")
+    assert not marker.exists()
+    assert again.lock is not None
+    again.lock.release()
+
+
 def test_lock_is_released_when_building_fails(settings: Settings, tmp_path: Path) -> None:
     broken = settings.model_copy(update={"profiles_dir": tmp_path})  # app-01.yaml がない
     with pytest.raises(FileNotFoundError):

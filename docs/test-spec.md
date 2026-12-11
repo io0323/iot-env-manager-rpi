@@ -113,6 +113,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_cli.py::test_seed_history_command・test_bad_arguments・test_bad_storage_settings | seed-history の実行、引数と設定の誤り | 詳細 第10章、NFR-08 |
 | test_lifecycle.py::test_stop_writes_out_the_queue_and_start_restores_it | 停止時に待ち行列を書き切り、次の起動で読み戻す | 詳細 第3章「停止の順序」4 |
 | test_lifecycle.py::test_pending_migration_stops_the_start | 未適用の移行があれば起動せず、ロックも残さない | 詳細 第3章 |
+| test_lifecycle.py::test_pending_migration_keeps_the_clean_shutdown_marker | 移行の不足で止まっても正常停止の印と OS の boot_id の記録は変わらず、移行したあとの起動は software | OQ-10 |
 
 ### DB（tests/db、一時ディレクトリの SQLite）
 

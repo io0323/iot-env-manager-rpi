@@ -3,8 +3,9 @@
 起動：
 1. 設定を読み、検証する（cli）
 2. 状態ディレクトリのロック（取れなければ LockHeldError → 終了コード 1）
-3. BootRecord を読み、reset_reason を決める（印は読んだら消す）
-4. DB の移行の版を確かめる（未適用なら MigrationError → 終了コード 2）
+3. DB の移行の版を確かめる（未適用なら MigrationError → 終了コード 2）。BootRecord より先に行い、
+   ここで止まったときは正常停止の印を消さない（OQ-10）
+4. BootRecord を読み、reset_reason を決める（印は読んだら消す）
 5. 保持（P3）
 6. boot_id を作り、EnvelopeBuilder と SeqCounter を用意する
 7〜8. 保存済みの状態を読み戻し、DbWriter と定期処理を動かしてから MqttLink を起動する
@@ -156,13 +157,13 @@ def build_container(
     lock = ProcessLock(settings.state_dir)
     lock.acquire()
     try:
+        check_migrated(settings.db_path)  # 止まるなら、正常停止の印を読んで消す前に止まる
+
         boot_record = BootRecord(settings.state_dir, os_boot_id)
         boot = decide_reset_reason(boot_record.consume())
         logger.info(
             "起動: reset_reason=%s platform_reason=%s", boot.reset_reason, boot.platform_reason
         )
-
-        check_migrated(settings.db_path)
 
         fw_version = package_version()
         profiles = ProfileStore(settings.profiles_dir)
