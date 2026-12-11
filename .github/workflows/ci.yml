@@ -1,8 +1,8 @@
 name: ci
+# フェーズのブランチ（phase-N/…）は PR の前に CI を通すので、すべてのブランチの push で動かす
 on:
   push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   lint:
