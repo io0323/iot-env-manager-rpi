@@ -1,0 +1,37 @@
+{% extends "layout.html" %}
+{% block title %}{{ record.definition.name }}{% endblock %}
+{% block main %}
+{% set d = record.definition %}
+<p><a href="/schedules">スケジュールの一覧</a></p>
+<h1>{{ d.name }}</h1>
+<p>{{ texts.SCHEDULE_MODE[d.mode] }}、{{ texts.describe_trigger(d.trigger) }}、{{ texts.describe_action(d.action) }}</p>
+{% for c in d.skip_if %}<p>{{ texts.describe_condition(c) }}</p>{% endfor %}
+{% with enabled = d.enabled %}{% include "partials/schedule_next.html" %}{% endwith %}
+
+{% if can_edit %}
+<h2>編集</h2>
+{% if running_until %}<p class="sub">実行中の回は、終わりまで元の内容で続きます。無効にすると、その場で止まります。</p>{% endif %}
+{% include "partials/schedule_form.html" %}
+{% endif %}
+
+<h2>実行履歴</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>予定時刻</th><th>内容</th><th>結果</th><th>送り直し</th><th>説明</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td class="time">{{ local(r.planned_at) }}</td>
+        <td>{{ texts.describe_action(r.action) }}</td>
+        <td><span class="mark {{ r.result }}">{{ texts.RUN_RESULT[r.result] }}</span></td>
+        <td>{% if r.ends_at and r.result != "skipped" %}{{ r.renewals }}件（失敗 {{ r.renewals_failed }}件）{% endif %}</td>
+        <td>{{ texts.run_text(r) }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5">実行はまだありません</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if next_cursor %}<p><a href="/schedules/{{ record.id }}?cursor={{ next_cursor }}">さらに古い履歴</a></p>{% endif %}
+{% endblock %}

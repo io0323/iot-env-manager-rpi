@@ -53,12 +53,16 @@ label { display: inline-flex; flex-direction: column; gap: 2px; font-size: .9rem
 .checks label { flex-direction: row; align-items: center; overflow-wrap: anywhere; }
 fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; min-width: 0; }
 input, select, button { font: inherit; max-width: 100%; }
-input:not([type=checkbox]), select { padding: 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text); }
+input:not([type=checkbox], [type=radio]), select { padding: 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text); }
 button { min-height: 40px; padding: 6px 16px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); color: var(--accent); cursor: pointer; }
 button:disabled { border-color: var(--line); color: var(--sub); cursor: not-allowed; }
 button.quiet { min-height: 0; border-color: var(--line); color: var(--text); }
 .inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 8px 0; align-items: end; }
 .inputs input, .inputs select { width: 100%; }
+/* 単発・区間の、選んでいないほうの欄を隠す */
+.schedule:has([value=window]:checked) .for-pulse, .schedule:has([value=pulse]:checked) .for-window { display: none; }
+label.check { flex-direction: row; align-items: center; }
+a.button { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 16px; border: 1px solid var(--accent); border-radius: 6px; color: var(--accent); text-decoration: none; }
 .login { max-width: 360px; }
 .login form { display: grid; gap: 12px; }
 #chart { margin-top: 12px; background: var(--surface); }

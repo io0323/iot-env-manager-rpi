@@ -8,8 +8,19 @@ from typing import Any
 
 import pytest
 
-from envmgr.web.texts import late_text, reason_text, result_text
-from tests.records import make_request
+from envmgr.domain.schedules import Action, Condition
+from envmgr.services.records import ScheduleRunRecord
+from envmgr.web.texts import (
+    describe_action,
+    describe_condition,
+    describe_trigger,
+    late_text,
+    reason_text,
+    result_text,
+    run_text,
+)
+from tests.helpers import T0
+from tests.records import CPP, make_request, pulse, window
 
 DESIGN = Path(__file__).resolve().parents[2] / "docs" / "design" / "02-detailed-design.md"
 DETAIL_ROWS = {
@@ -60,3 +71,34 @@ def test_late_result_is_in_japanese(status: Any, text: str) -> None:
     record = make_request(status="failed", detail="no_response", late_status=status)
     assert late_text(record) == f"後から結果（{text}）を受信しました"
     assert late_text(make_request()) is None
+
+
+def test_schedule_wording() -> None:
+    assert describe_trigger(pulse("07:00").trigger) == "毎日 07:00"
+    weekdays = window("18:00", "22:00", ("mon", "tue", "wed", "thu", "fri"))
+    assert describe_trigger(weekdays.trigger) == "月火水木金 18:00〜22:00"
+    assert describe_action(Action(CPP, "pump", 705, 20)) == "mcu-cpp-01 pump を 70.5%（20秒）"
+    assert describe_action(weekdays.action) == "mcu-cpp-01 led_grow を 70%"
+    wet = Condition(CPP, "soil", ">=", 60)
+    assert describe_condition(wet) == "mcu-cpp-01 soil が 60 以上なら見送り"
+
+
+@pytest.mark.parametrize(
+    ("result", "detail", "text"),
+    [
+        ("done", None, ""),
+        ("resumed", None, ""),
+        ("rejected", "busy", "受け付けられませんでした（機器が別の処理をしています）"),
+        (
+            "failed",
+            "restarted",
+            "実行を確認できませんでした（結果を待つ間に作品04が再起動しました）",
+        ),
+        ("failed", None, "実行を確認できませんでした（理由なし）"),
+        ("skipped", "skip_if", "見送りの条件に当てはまったため、送っていません"),
+        ("skipped", "missed", "予定の時刻を60秒より長く過ぎていたため、送っていません"),
+    ],
+)
+def test_run_wording(result: Any, detail: str | None, text: str) -> None:
+    run = ScheduleRunRecord(1, 1, T0, pulse().action, result, detail=detail)
+    assert run_text(run) == text

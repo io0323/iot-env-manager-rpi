@@ -298,10 +298,12 @@ class ScheduleLoop:
             return min(wakes, default=None)
 
     async def _fire_due(self, schedule_id: int, entry: _Entry, now: datetime) -> None:
+        missed = 0
         while (found := self._next(entry)).start <= now:
             if found.end is None:
                 if is_missed(found.start, now):
                     await self._miss(entry.record, found.start)
+                    missed += 1
                 else:
                     await self.fire(schedule_id, found.start)
             elif now < found.start + RENEW_EVERY:
@@ -309,6 +311,8 @@ class ScheduleLoop:
             elif now < found.end:  # 長く止まっていた（OS のスリープなど）
                 await self._resume(schedule_id, found, now)
             entry.after = found.start
+        if missed:
+            logger.warning("過ぎた予定 %d 件を実行しない: schedule=%d", missed, schedule_id)
 
     async def _miss(self, record: ScheduleRecord, planned_at: datetime) -> None:
         await self._store.add_run(
@@ -318,7 +322,6 @@ class ScheduleLoop:
             result="skipped",
             detail="missed",
         )
-        logger.warning("過ぎた予定を実行しない: schedule=%d planned_at=%s", record.id, planned_at)
 
     async def restore(self, now: datetime) -> None:
         """前回の起動の続き。過ぎた pulse は最初の tick で実行するか missed にする。

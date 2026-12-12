@@ -2,7 +2,7 @@
 {% block body %}
 <header class="site">
   <nav aria-label="画面">
-    {% for key, path, label in [("dashboard", "/", "ダッシュボード"), ("charts", "/charts", "グラフ"), ("control", "/control", "操作"), ("events", "/events", "イベント")] %}
+    {% for key, path, label in [("dashboard", "/", "ダッシュボード"), ("charts", "/charts", "グラフ"), ("control", "/control", "操作"), ("schedules", "/schedules", "スケジュール"), ("events", "/events", "イベント")] %}
     <a href="{{ path }}"{% if page == key %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>

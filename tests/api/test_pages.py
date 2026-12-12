@@ -15,7 +15,7 @@ from tests.api.conftest import Browser, Gateway
 from tests.helpers import T0, FakeLink, reading, state_payload
 from tests.records import CPP, GW, at, make_event, make_reading, make_skew
 
-PAGES = ["/", "/charts", "/control", "/events"]
+PAGES = ["/", "/charts", "/control", "/events", "/schedules"]
 PUMP = "/partials/outputs/mcu-cpp-01/pump"
 ONCE = {"percent": "50", "seconds": "20"}
 
