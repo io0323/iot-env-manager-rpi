@@ -8,6 +8,7 @@
   </nav>
   <div class="account">
     <span>{{ user.identity.name }}（{{ user.identity.role }}）</span>
+    <a href="/api/docs"{% if page == "api" %} aria-current="page"{% endif %}>API</a>
     <button type="button" class="quiet" hx-post="/logout" hx-swap="none">ログアウト</button>
   </div>
 </header>

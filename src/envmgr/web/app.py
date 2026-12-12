@@ -39,7 +39,7 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
             await container.stop()
 
     # 既定の /docs・/redoc は CDN の資材を読み、/openapi.json は認証がないので使わない。
-    # OpenAPI は /api/v1/openapi.json（参照権限）
+    # OpenAPI は /api/v1/openapi.json、画面は /api/docs（どちらも参照権限）
     app = FastAPI(
         title="app04",
         version=container.version,

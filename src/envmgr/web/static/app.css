@@ -47,6 +47,7 @@ nav a[aria-current] { color: var(--text); font-weight: bold; text-decoration: no
 table { border-collapse: collapse; width: 100%; background: var(--surface); font-size: .9rem; }
 caption { text-align: left; color: var(--sub); }
 th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+table.history { min-width: 760px; }
 td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 code { font-size: .85rem; overflow-wrap: anywhere; }
 label { display: inline-flex; flex-direction: column; gap: 2px; font-size: .9rem; min-width: 0; }
@@ -65,4 +66,8 @@ label.check { flex-direction: row; align-items: center; }
 a.button { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 16px; border: 1px solid var(--accent); border-radius: 6px; color: var(--accent); text-decoration: none; }
 .login { max-width: 360px; }
 .login form { display: grid; gap: 12px; }
+.spark { height: 48px; }
+.spark.empty::before { content: "直近24時間の集約はまだありません"; color: var(--sub); font-size: .85rem; }
+/* Swagger UI は明るい背景を前提にしている */
+#api-docs { color-scheme: light; background: #ffffff; border: 1px solid var(--line); border-radius: 8px; }
 #chart { margin-top: 12px; background: var(--surface); }

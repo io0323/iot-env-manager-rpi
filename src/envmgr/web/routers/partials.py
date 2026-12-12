@@ -31,7 +31,7 @@ from envmgr.services.records import RequestRecord
 from envmgr.services.registry import ActuatorOutput
 from envmgr.services.requests import Command, NotAcceptingError, RequestInvalidError
 from envmgr.web.auth import PageUser, container_of, require_page_role
-from envmgr.web.charts import MAX_SERIES, RANGES, available_series, chart_data
+from envmgr.web.charts import MAX_SERIES, RANGES, available_series, chart_data, sparklines
 from envmgr.web.problems import ProblemError
 from envmgr.web.views import render
 
@@ -117,6 +117,12 @@ async def dashboard_context(container: Container) -> dict[str, Any]:
 @router.get("/dashboard")
 async def dashboard(request: Request, container: ContainerDep, _: ViewerPage) -> Response:
     return render(request, "partials/dashboard.html", **await dashboard_context(container))
+
+
+@router.get("/sparklines")
+async def sparklines_data(container: ContainerDep, _: ViewerPage) -> Response:
+    """最新値カードの小グラフのデータ。5秒ごとの部分とは別に、画面の JS が取る。"""
+    return JSONResponse(await sparklines(container))
 
 
 # ---------------------------------------------------------------- グラフ

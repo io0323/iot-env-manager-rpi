@@ -32,6 +32,8 @@
       {% if r.status == "unknown" %}<span class="mark unknown">状態不明</span>
       {% elif r.status == "offline" %}<span class="mark offline">offline</span>{% endif %}
     </p>
+    <div class="spark" id="spark-{{ r.row.device_id }}-{{ r.row.channel }}" hx-preserve="true" data-series="{{ r.row.device_id }}/{{ r.row.channel }}"
+      role="img" aria-label="{{ r.row.channel }} の直近24時間の推移"></div>
     <p class="sub">{{ local(r.row.ts) }}</p>
   </article>
   {% else %}

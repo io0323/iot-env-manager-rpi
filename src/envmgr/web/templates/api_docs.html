@@ -1,0 +1,12 @@
+{% extends "layout.html" %}
+{% block title %}API{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/vendor/swagger-ui.css">
+<script src="/static/vendor/swagger-ui-bundle.js" defer></script>
+<script src="/static/api-docs.js" defer></script>
+{% endblock %}
+{% block main %}
+<h1>API</h1>
+<p class="sub">「Try it out」の変更系は、いまのログイン（{{ user.identity.role }}）の権限で実際に実行されます。</p>
+<div id="api-docs" data-openapi="{{ openapi }}"></div>
+{% endblock %}

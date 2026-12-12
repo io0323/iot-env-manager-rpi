@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from functools import partial
 
 import httpx
 import pytest
 from iotspec.clock import VirtualClock
 
+from envmgr.adapters.db.maintenance import aggregate_1m
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.lifecycle import Container
 from tests.api.conftest import Browser, Gateway
 from tests.helpers import T0, FakeLink, reading, state_payload
 from tests.records import CPP, GW, at, make_event, make_reading, make_skew
 
-PAGES = ["/", "/charts", "/control", "/events", "/schedules"]
+PAGES = ["/", "/charts", "/control", "/events", "/schedules", "/api/docs"]
 PUMP = "/partials/outputs/mcu-cpp-01/pump"
 ONCE = {"percent": "50", "seconds": "20"}
 
@@ -50,7 +52,13 @@ async def test_partials_send_the_whole_page_to_login(anonymous: httpx.AsyncClien
 
 
 async def test_static_files_are_bundled(anonymous: httpx.AsyncClient) -> None:
-    for name in ("vendor/htmx.min.js", "vendor/plotly.min.js", "app.css", "charts.js"):
+    for name in (
+        "vendor/htmx.min.js",
+        "vendor/plotly.min.js",
+        "app.css",
+        "charts.js",
+        "dashboard.js",
+    ):
         assert (await anonymous.get(f"/static/{name}")).status_code == 200
 
 
@@ -112,6 +120,38 @@ async def test_mode_follows_system_mode_changed(operator: Browser, gateway: Gate
     assert "モード：EMERGENCY" in text_of(await operator.get("/partials/control"))
     await gateway.receive("gw-01", "event", event)
     assert "モード：NORMAL" in text_of(await operator.get("/partials/control"))
+
+
+async def test_sparklines(operator: Browser, store: SqliteStore) -> None:
+    """最新値カードの小グラフ：直近24時間の1分集約。カードの更新とは別に取る。"""
+    rows = [make_reading(at(s - 24 * 3600), value) for s, value in ((-60, 9), (0, 1), (30, 3))]
+    await store.write_batch([*rows, make_reading(at(-300), 5), make_reading(at(-60), 99)])
+    for start in (at(-25 * 3600), at(-3600)):
+        end = start + timedelta(hours=2)
+        await store.transaction(partial(aggregate_1m, start=start, end=end))
+    page = await operator.get("/")
+    for response in (page, await operator.get("/partials/dashboard")):
+        assert 'id="spark-mcu-cpp-01-temp_air" hx-preserve="true"' in response.text
+        assert 'data-series="mcu-cpp-01/temp_air"' in response.text
+    data = (await operator.get("/partials/sparklines")).json()
+    assert (data["from"], data["to"]) == ("2026-12-11 12:00:00.000", "2026-12-12 12:00:00.000")
+    line = data["series"]["mcu-cpp-01/temp_air"]
+    assert [y for y in line["y"] if y is not None] == [2, 5, 99]
+    assert None in line["y"]  # 間が空いたところで線を切る
+    assert line["x"][0] == "2026-12-11 12:00:00.000"
+
+
+async def test_api_docs_use_the_bundled_swagger_ui(operator: Browser) -> None:
+    page = await operator.get("/api/docs")
+    assert 'data-openapi="/api/v1/openapi.json"' in page.text
+    paths = set(re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text))
+    assert {"/static/vendor/swagger-ui-bundle.js", "/static/vendor/swagger-ui.css"} <= paths
+    for path in paths:
+        assert (await operator.get(path)).status_code == 200
+    viewer = await operator.login("viewer")
+    assert (await viewer.get("/api/docs")).status_code == 200
+    schema = (await viewer.get("/api/v1/openapi.json")).json()
+    assert "/api/v1/schedules/{schedule_id}/runs" in schema["paths"]
 
 
 # ---------------------------------------------------------------- 操作
