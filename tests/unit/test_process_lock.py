@@ -11,6 +11,7 @@ import pytest
 
 from envmgr.adapters.system.process_lock import LockHeldError, ProcessLock
 from envmgr.constants import EXIT_CONFIG_ERROR, EXIT_LOCKED
+from tests.helpers import SESSION_SECRET
 
 
 def test_second_lock_in_same_process_fails(tmp_path: Path) -> None:
@@ -40,6 +41,7 @@ def _env(state_dir: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("APP04_")}
     env.pop("CREDENTIALS_DIRECTORY", None)
     env.update({"APP04_MQTT_PASSWORD": "x", "APP04_STATE_DIR": str(state_dir)})
+    env["APP04_SESSION_SECRET"] = SESSION_SECRET
     env["APP04_DB_PATH"] = str(state_dir / "app04.db")
     return env
 

@@ -1,0 +1,11 @@
+{% for e in events %}
+<tr>
+  <td class="time">{{ local(e.ts) }}</td>
+  <td>{{ e.device_id }}</td>
+  <td><span class="mark {{ e.severity }}">{{ e.severity }}</span></td>
+  <td>{{ e.code }}{% if e.message %}<br><small>{{ e.message }}</small>{% endif %}</td>
+  <td><code>{{ e.detail | raw_json }}</code></td>
+</tr>
+{% else %}
+<tr><td colspan="5">イベントはありません</td></tr>
+{% endfor %}

@@ -5,9 +5,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -15,12 +12,12 @@ from fastapi import APIRouter, Depends, Query, Request
 from iotspec.clock import ensure_utc, format_ts
 from pydantic import AwareDatetime, BaseModel, Field
 
-from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.constants import API_PREFIX, PAGE_LIMIT_MAX
 from envmgr.domain.stats import Resolution, choose_resolution
 from envmgr.lifecycle import Container
-from envmgr.services.records import ClockSkewRecord, EventRecord
+from envmgr.services.records import ClockSkewRecord
 from envmgr.web.auth import container_of, require_role
+from envmgr.web.cursor import decode_cursor, encode_cursor
 from envmgr.web.problems import ProblemError
 
 __all__ = ["router"]
@@ -166,26 +163,6 @@ def _check_order(start: datetime | None, end: datetime | None) -> None:
             "入力に誤りがある",
             errors=[{"in": "query", "name": "from", "reason": "from は to より前にする"}],
         )
-
-
-def _encode_cursor(event: EventRecord) -> str:
-    raw = json.dumps([to_ms(event.ts), event.msg_id]).encode()
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
-
-
-def _decode_cursor(cursor: str) -> tuple[datetime, str]:
-    try:
-        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        ts, msg_id = json.loads(raw)
-        if type(ts) is not int or not isinstance(msg_id, str):
-            raise ValueError(cursor)
-        return from_ms(ts), msg_id
-    except (binascii.Error, ValueError, TypeError, OverflowError) as exc:
-        raise ProblemError(
-            422,
-            "入力に誤りがある",
-            errors=[{"in": "query", "name": "cursor", "reason": "カーソルが正しくない"}],
-        ) from exc
 
 
 # ---------------------------------------------------------------- エンドポイント
@@ -341,7 +318,7 @@ async def events(
         severity=severity,
         start=from_,
         end=to,
-        before=None if cursor is None else _decode_cursor(cursor),
+        before=None if cursor is None else decode_cursor(cursor, str),
         limit=limit + 1,
     )
     page = found[:limit]
@@ -364,5 +341,5 @@ async def events(
             )
             for e in page
         ],
-        next_cursor=_encode_cursor(page[-1]) if len(found) > limit else None,
+        next_cursor=encode_cursor(page[-1].ts, page[-1].msg_id) if len(found) > limit else None,
     )

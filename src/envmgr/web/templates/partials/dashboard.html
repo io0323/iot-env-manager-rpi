@@ -1,0 +1,48 @@
+{% include "partials/banner.html" %}
+<p>システムのモード：<strong class="mode{% if mode == 'EMERGENCY' %} bad{% endif %}">{{ mode or "不明" }}</strong></p>
+
+<h2>機器</h2>
+<div class="cards">
+  {% for d in devices %}
+  <article class="card">
+    <h3>{{ d.id }}</h3>
+    <p><span class="mark {{ d.status }}">{{ texts.DEVICE_STATUS[d.status] }}</span></p>
+    <p class="sub">モード {{ d.mode or "不明" }}{% if d.device_state %}、状態 {{ d.device_state }}{% endif %}</p>
+    <p class="sub">最終受信 {{ local(d.last_seen_at) }}</p>
+    {% if d.skew %}
+    <p><span class="mark warning">時刻ずれ</span> {{ "%+.1f" | format(d.skew.skew_ms / 1000) }}秒<br>
+      <small>{{ local(d.skew.detected_at) }} に検知（24時間以内）</small></p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p>まだ機器からの電文を受けていません</p>
+  {% endfor %}
+</div>
+
+<h2>最新値</h2>
+<div class="cards">
+  {% for r in readings %}
+  <article class="card{% if r.stale or r.status != 'online' or r.row.quality == 'fault' %} dim{% endif %}">
+    <h3>{{ r.row.channel }} <small>{{ r.row.device_id }}</small></h3>
+    <p class="value">{{ "%g" | format(r.row.value) }} <small>{{ r.row.unit }}</small></p>
+    <p class="marks">
+      {% if r.row.quality == "fault" %}<span class="mark critical">センサー故障</span>
+      {% elif r.row.quality != "good" %}<span class="mark warning">{{ r.row.quality }}</span>{% endif %}
+      {% if r.stale %}<span class="mark warning">更新停止</span>{% endif %}
+      {% if r.status == "unknown" %}<span class="mark unknown">状態不明</span>
+      {% elif r.status == "offline" %}<span class="mark offline">offline</span>{% endif %}
+    </p>
+    <p class="sub">{{ local(r.row.ts) }}</p>
+  </article>
+  {% else %}
+  <p>まだ計測値を受けていません</p>
+  {% endfor %}
+</div>
+
+<h2>直近のイベント</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>時刻</th><th>機器</th><th>重大度</th><th>コード</th><th>詳細</th></tr></thead>
+    <tbody>{% include "partials/event_rows.html" %}</tbody>
+  </table>
+</div>

@@ -8,6 +8,12 @@ import pytest
 from iotspec.profile import PROFILE_DIR
 
 from envmgr.config import ConfigError, load_settings
+from tests.helpers import SESSION_SECRET
+
+
+@pytest.fixture(autouse=True)
+def _session_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP04_SESSION_SECRET", SESSION_SECRET)
 
 
 def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -18,7 +24,10 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.state_dir == Path("./var/state")
     assert settings.profiles_dir == PROFILE_DIR
     assert settings.broker.host == "localhost" and settings.broker.port == 1883
-    assert "secret" not in repr(settings)  # 秘密はログ・表示に出さない
+    assert settings.cookie_secure is False
+    assert SESSION_SECRET not in repr(settings)
+    # 秘密はログ・表示に出さない
+    assert "secret" not in repr(settings).replace("session_secret", "")
 
 
 def test_values_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -48,6 +57,8 @@ def test_password_is_required() -> None:
         ("APP04_MQTT_URL", "http://example.com", "APP04_MQTT_URL"),
         ("APP04_MQTT_URL", "mqtt://", "APP04_MQTT_URL"),
         ("APP04_MQTT_PASSWORD", "", "APP04_MQTT_PASSWORD"),
+        ("APP04_SESSION_SECRET", "x" * 31, "APP04_SESSION_SECRET"),
+        ("APP04_COOKIE_SECURE", "たぶん", "APP04_COOKIE_SECURE"),
         ("APP04_PROFILES_DIR", "/no/such/dir", "APP04_PROFILES_DIR"),
     ],
 )
@@ -89,3 +100,14 @@ def test_overrides_win(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "secret")
     monkeypatch.setenv("APP04_STATE_DIR", "/elsewhere")
     assert load_settings(state_dir=tmp_path).state_dir == tmp_path
+
+
+def test_session_secret_is_required_and_counted_in_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP04_MQTT_PASSWORD", "secret")
+    monkeypatch.setenv("APP04_SESSION_SECRET", "あ" * 11)  # 33バイト
+    monkeypatch.setenv("APP04_COOKIE_SECURE", "true")
+    assert load_settings().cookie_secure is True
+    monkeypatch.delenv("APP04_SESSION_SECRET")
+    with pytest.raises(ConfigError) as info:
+        load_settings()
+    assert info.value.messages == ["APP04_SESSION_SECRET: 必須（未設定）"]

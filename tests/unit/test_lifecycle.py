@@ -5,16 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from iotspec.profile import PROFILE_DIR, load_profile
 from iotspec.schema import validate
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from envmgr.adapters.db.engine import reader_engine
 from envmgr.adapters.db.migrate import MigrationError
+from envmgr.adapters.db.operations import SqliteOperations
+from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.mqtt.link import MqttLink, NotConnectedError
 from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import Settings, load_settings
@@ -22,6 +26,7 @@ from envmgr.contract_scenario import IMPLEMENTED_PHASE, STEPS, run_contract_scen
 from envmgr.domain.boot import BootDecision
 from envmgr.lifecycle import build_container, package_version, state_payload_factory
 from tests.helpers import (
+    SESSION_SECRET,
     T0,
     build,
     builder,
@@ -31,6 +36,7 @@ from tests.helpers import (
     topic,
     virtual_clock,
 )
+from tests.records import make_request
 
 
 @pytest.fixture
@@ -50,6 +56,7 @@ def settings(
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
     monkeypatch.setenv("APP04_MQTT_URL", f"mqtt://127.0.0.1:{closed_port}")
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("APP04_SESSION_SECRET", SESSION_SECRET)
     return load_settings()
 
 
@@ -128,6 +135,60 @@ async def test_stop_writes_out_the_queue_and_start_restores_it(settings: Setting
         await again.stop()
 
 
+async def _stop_with_drops(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, dropped: int, *, fail: bool = False
+) -> list[str]:
+    """起動 → dropped 件を捨てる → 停止、で起きたことを順に返す。"""
+    container = build_container(settings, os_boot_id=lambda: "os-1")
+    await container.start()
+    link, calls = container.link, list[str]()
+    assert isinstance(link, MqttLink)
+    link_stop, writer_stop = link.stop, container.writer.stop
+
+    async def publish(kind: str, payload: Mapping[str, Any]) -> None:
+        calls.append(f"{payload['code']} {payload['detail']['count']}")
+        if fail:
+            raise RuntimeError("だめ")
+
+    async def stop_link() -> None:
+        calls.append("offline")
+        await link_stop()
+
+    async def stop_writer() -> None:
+        await writer_stop()
+        calls.append(f"drained {container.writer.pending}")
+
+    monkeypatch.setattr(link, "_boot_sent", True)
+    monkeypatch.setattr(link, "publish", publish)
+    monkeypatch.setattr(link, "stop", stop_link)
+    monkeypatch.setattr(container.writer, "stop", stop_writer)
+    container.writer.queue_dropped += dropped
+    await container.stop()
+    assert (settings.state_dir / "clean-shutdown").exists()
+    return calls
+
+
+async def test_stop_reports_remaining_drops_before_offline(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未通知の捨てた件数は、待ち行列を書き切ったあと、state(offline) の前に1件で知らせる。"""
+    calls = await _stop_with_drops(settings, monkeypatch, 7)
+    assert calls == ["drained 0", "DATA_DROPPED 7", "offline"]
+
+
+async def test_stop_without_drops_reports_nothing(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _stop_with_drops(settings, monkeypatch, 0) == ["drained 0", "offline"]
+
+
+async def test_stop_continues_when_the_report_fails(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = await _stop_with_drops(settings, monkeypatch, 1, fail=True)
+    assert calls == ["drained 0", "DATA_DROPPED 1", "offline"]
+
+
 async def test_aggregates_span_a_stop(settings: Settings) -> None:
     """停止をまたいでも、停止の直前に受けた値が 1m・1h の集約に入る（OQ-7）。"""
     clock = virtual_clock()
@@ -158,6 +219,53 @@ async def test_aggregates_span_a_stop(settings: Settings) -> None:
             assert (summary.count, summary.mean) == (3, 30.0), resolution
     finally:
         await container.stop()
+
+
+async def test_restart_ends_holds_and_requests(settings: Settings) -> None:
+    """残った保持と要求は、次の起動で restarted として終える。再開はしない（第3章・第6章）。"""
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    operations = SqliteOperations(container.writer)
+    await operations.add_request(make_request(request_id="left"))
+    hold = await operations.add_hold(
+        target="mcu-cpp-01",
+        actuator_id="pump",
+        level=500,
+        lease_s=60,
+        started_at=T0,
+        until=T0 + timedelta(hours=1),
+        created_by="user:io",
+    )
+    await container.stop()
+    row = await _read(settings, lambda r: r.request("left"))
+    assert row is not None and row.status == "pending"  # 停止ではそのまま残す
+
+    clock.advance(60)
+    again = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await again.start()
+    try:
+        row = await again.repository.request("left")
+        assert row is not None and (row.status, row.detail) == ("failed", "restarted")
+        ended = await again.repository.hold(hold.id)
+        assert ended is not None
+        assert (ended.status, ended.end_reason, ended.ended_at) == (
+            "ended",
+            "restarted",
+            clock.now(),
+        )
+        assert again.holds.active(hold.id) is None
+        assert len(await again.repository.requests(limit=10)) == 1  # 更新を送っていない
+    finally:
+        await again.stop()
+
+
+async def _read[T](settings: Settings, query: Callable[[SqliteRepository], Awaitable[T]]) -> T:
+    engine = reader_engine(settings.db_path)
+    try:
+        return await query(SqliteRepository(engine))
+    finally:
+        await engine.dispose()
 
 
 async def test_failed_catch_up_does_not_stop_the_start(
@@ -268,7 +376,7 @@ async def test_contract_scenario_runs_until_stopped(settings: Settings) -> None:
 
 
 def test_contract_scenario_table() -> None:
-    """第11章の表の骨組み。P2 までに動かすのは 0秒の行（state(online) → BOOT）だけ。"""
+    """第11章の表。P3 では、スケジュールの行（P4）だけを飛ばす。"""
     assert [s.at_s for s in STEPS] == [0, 1, 2, 3, 4]
-    assert [s for s in STEPS if s.phase <= IMPLEMENTED_PHASE] == [STEPS[0]]
+    assert [s for s in STEPS if s.phase <= IMPLEMENTED_PHASE] == [s for s in STEPS if s.at_s != 3]
     assert STEPS[0].checks == ("boot_after_online",)

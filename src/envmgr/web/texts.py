@@ -1,0 +1,97 @@
+"""画面の文言（詳細設計 第6章「画面での結果の表示」）。
+
+failed は「実行を確認できませんでした」と書き、「実行されなかった」とは書かない（共通仕様 #62）。
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from envmgr.domain.requests import GATEWAY_TIMEOUT
+from envmgr.services.records import RequestRecord
+
+__all__ = [
+    "DEVICE_STATUS",
+    "END_REASON",
+    "REQUEST_STATUS",
+    "describe_operation",
+    "late_text",
+    "reason_text",
+    "result_text",
+]
+
+DEVICE_STATUS: Final = {"online": "online", "offline": "offline", "unknown": "状態不明"}
+REQUEST_STATUS: Final = {
+    "pending": "応答待ち",
+    "accepted": "受理",
+    "done": "実行",
+    "failed": "未確認",
+    "rejected": "拒否",
+}
+END_REASON: Final = {
+    "released": "解除",
+    "expired": "保持時間の終わり",
+    "rejected": "更新が拒否された",
+    "failed": "更新を確認できなかった",
+    "restarted": "作品04の再起動",
+    "superseded": "新しい保持に置き換え",
+}
+_REASON: Final = {
+    "unsafe": "安全のため実行できません",
+    "invalid_arg": "値が正しくありません",
+    "unknown_op": "対応していない操作です",
+    "unknown_target": "機器または出力が見つかりません",
+    "expired": "指令の期限が切れました",
+    "busy": "機器が別の処理をしています",
+    "internal": "機器またはゲートウェイの内部エラーです",
+    "not_permitted": "許可されていない操作です",
+    "lower_priority": "より優先度の高い制御中です",
+    "target_offline": "機器が offline です",
+    "emergency_mode": "緊急モード（EMERGENCY）中です",
+    GATEWAY_TIMEOUT: "ゲートウェイ（gw-01）から結果が届きません",
+}
+_DETAIL: Final = {
+    "no_response": "ゲートウェイ（gw-01）から応答がありません",
+    "no_result": "受理のあと、結果が届きません",
+    "mqtt_disconnected": "MQTT につながっていないため、送っていません",
+    "gateway_offline": "ゲートウェイ（gw-01）が offline のため、送っていません",
+    "restarted": "結果を待つ間に作品04が再起動しました",
+}
+
+
+def reason_text(record: RequestRecord) -> str:
+    """rejected・failed の理由。知らない reason はそのまま出す。"""
+    if record.detail is not None:
+        return _DETAIL[record.detail]
+    if record.origin == "approval" and record.reason == "unsafe":
+        return "条件が回復していません"
+    return _REASON.get(record.reason or "", record.reason or "理由なし")
+
+
+def result_text(record: RequestRecord) -> str:
+    if record.status == "pending":
+        return "応答を待っています"
+    if record.status == "accepted":
+        return "受理されました。結果を待っています"
+    if record.status == "done":
+        return "解除しました" if record.origin == "approval" else "実行しました"
+    if record.status == "rejected":
+        return reason_text(record)
+    return f"実行を確認できませんでした（{reason_text(record)}）"
+
+
+def late_text(record: RequestRecord) -> str | None:
+    return None if record.late_status is None else f"後から {record.late_status} を受信"
+
+
+def describe_operation(record: RequestRecord) -> str:
+    """要求の中身の短い説明。"""
+    args = record.args or {}
+    if record.op == "set_actuator":
+        text = f"{record.target} {args.get('id')} を {args.get('level', 0) / 10:g}%"
+        return text if record.lease_s is None else f"{text}（{record.lease_s}秒）"
+    if record.op == "release":
+        return f"{record.target} {args.get('id')} の解除"
+    if record.op == "set_mode":
+        return f"{record.target} のモードを {args.get('mode')}"
+    return f"{record.target} {record.op}"

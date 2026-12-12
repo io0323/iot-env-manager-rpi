@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from urllib.parse import urlencode
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from envmgr.config import Settings
 from envmgr.lifecycle import Container
 from envmgr.web import problems
-from envmgr.web.routers import api, health
+from envmgr.web.auth import LoginRequiredError
+from envmgr.web.routers import api, health, operations, pages, partials
+from envmgr.web.session import SessionCodec
+from envmgr.web.views import STATIC_DIR
 
 __all__ = ["create_app"]
 
@@ -25,7 +31,7 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
             await container.stop()
 
     # 既定の /docs・/redoc は CDN の資材を読み、/openapi.json は認証がないので使わない。
-    # OpenAPI は /api/v1/openapi.json（参照権限）。画面 /api/docs は P3
+    # OpenAPI は /api/v1/openapi.json（参照権限）
     app = FastAPI(
         title="app04",
         version=container.version,
@@ -36,7 +42,19 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
     )
     app.state.settings = settings
     app.state.container = container
+    app.state.session_codec = SessionCodec(settings, container.clock)
     problems.install(app)
-    app.include_router(health.router)
-    app.include_router(api.router)
+    partials.install_form_errors(app)
+    app.add_exception_handler(LoginRequiredError, _to_login)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    for router in (health.router, api.router, operations.router, pages.router, partials.router):
+        app.include_router(router)
     return app
+
+
+async def _to_login(request: Request, _: Exception) -> Response:
+    """画面はログインへ送る。htmx の部分の更新なら、ページごと移らせる（HX-Redirect）。"""
+    if "HX-Request" in request.headers:
+        return Response(status_code=401, headers={"HX-Redirect": "/login"})
+    path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    return RedirectResponse(f"/login?{urlencode({'next': path})}", 303)

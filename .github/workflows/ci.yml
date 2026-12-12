@@ -89,7 +89,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
-      - name: 契約テスト（P1・P2：共通4チェックと no_clock_skew_event）
+      - name: 契約テスト（P3 まで：共通4チェック・no_clock_skew_event・要求の3チェック）
         run: make contract
       - uses: actions/upload-artifact@v4
         if: always()

@@ -5,7 +5,9 @@
 通常の起動と同じ順序（state(online) → BOOT）で接続し、下の表の操作を接続からの時刻で行う。
 SIGTERM・SIGINT を受けるまで動き続け、受けたら通常の停止（state(offline) → 切断）をする。
 
-P1・P2 は 0秒の行（接続と BOOT）だけ。request の行は P3（手動・保持）と P4（スケジュール）で足す。
+手動の request と保持は、本番と同じ RequestTracker・HoldManager を通す。保持の lease_s だけは
+観測の時間に収めるため 9秒にする（`build_container(hold_lease_s=9)`）。
+スケジュールの行は P4 で足す。
 状態ディレクトリと DB は一時ディレクトリに作り、`app04 serve` の記録・ロック・DB に触れない。
 """
 
@@ -16,14 +18,20 @@ import logging
 import signal
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 
+from iotspec.constants import DEVICE_MCU_CPP_01
+
+from envmgr.adapters.mqtt.link import MqttLink
+from envmgr.constants import CONTRACT_LEASE_S
 from envmgr.lifecycle import Container
+from envmgr.services.requests import Command
 
 __all__ = ["IMPLEMENTED_PHASE", "STEPS", "ScenarioStep", "run_contract_scenario"]
 
 logger = logging.getLogger(__name__)
 
-IMPLEMENTED_PHASE = 2
+IMPLEMENTED_PHASE = 3
 """この版で実装済みのフェーズ。これより後のフェーズの行は飛ばす。"""
 
 Action = Callable[[Container], Awaitable[None]]
@@ -41,6 +49,34 @@ class ScenarioStep:
     """None の行は MqttLink の起動が兼ねる（0秒）か、未実装。"""
 
 
+CREATED_BY = "contract-scenario"
+TARGET = DEVICE_MCU_CPP_01
+HOLD_FOR = timedelta(seconds=15)
+"""保持は 4〜19秒。"""
+
+
+def _manual(actuator_id: str, level: int) -> Action:
+    async def send(container: Container) -> None:
+        args = {"id": actuator_id, "level": level}
+        await container.tracker.submit(
+            Command(TARGET, "set_actuator", args, CONTRACT_LEASE_S),
+            origin="manual",
+            created_by=CREATED_BY,
+        )
+
+    return send
+
+
+async def _hold(container: Container) -> None:
+    await container.holds.start_hold(
+        target=TARGET,
+        actuator_id="pump",
+        level=1000,
+        until=container.clock.now() + HOLD_FOR,
+        created_by=CREATED_BY,
+    )
+
+
 STEPS: tuple[ScenarioStep, ...] = (
     ScenarioStep(0, "state(online) → BOOT", ("boot_after_online",), 1),
     ScenarioStep(
@@ -48,9 +84,14 @@ STEPS: tuple[ScenarioStep, ...] = (
         "手動 request A（mcu-cpp-01、fan_main 300、lease_s 9）",
         ("request_schema", "retransmission"),
         3,
+        _manual("fan_main", 300),
     ),
     ScenarioStep(
-        2, "手動 request B（led_grow 400、lease_s 9）", ("request_schema", "ack_tracking"), 3
+        2,
+        "手動 request B（led_grow 400、lease_s 9）",
+        ("request_schema", "ack_tracking"),
+        3,
+        _manual("led_grow", 400),
     ),
     ScenarioStep(
         3,
@@ -59,9 +100,32 @@ STEPS: tuple[ScenarioStep, ...] = (
         4,
     ),
     ScenarioStep(
-        4, "保持（pump、lease_s 9、3秒ごとに新しい request_id。19秒まで）", ("lease_renewal",), 3
+        4,
+        "保持（pump、lease_s 9、3秒ごとに新しい request_id。19秒まで）",
+        ("lease_renewal",),
+        3,
+        _hold,
     ),
 )
+
+
+async def _run_steps(container: Container) -> None:
+    """接続（購読まで）を待ち、そこからの時刻で表の操作を行う。"""
+    if isinstance(container.link, MqttLink):
+        await container.link.wait_ready()
+    started = container.clock.now()
+    for step in STEPS:
+        if step.phase > IMPLEMENTED_PHASE:
+            logger.info(
+                "契約シナリオ %gs: %s（P%d で実装）", step.at_s, step.description, step.phase
+            )
+            continue
+        if step.action is None:
+            continue
+        due = started + timedelta(seconds=step.at_s)
+        await asyncio.sleep(max(0.0, (due - container.clock.now()).total_seconds()))
+        logger.info("契約シナリオ %gs: %s", step.at_s, step.description)
+        await step.action(container)
 
 
 async def run_contract_scenario(container: Container, stop: asyncio.Event | None = None) -> None:
@@ -72,16 +136,17 @@ async def run_contract_scenario(container: Container, stop: asyncio.Event | None
         loop.add_signal_handler(sig, stop.set)
     try:
         await container.start()
-        for step in STEPS:
-            if step.phase > IMPLEMENTED_PHASE:
-                logger.info(
-                    "契約シナリオ %gs: %s（P%d で実装）", step.at_s, step.description, step.phase
-                )
-                continue
-            if step.action is not None:
-                await step.action(container)
+        steps = asyncio.create_task(_run_steps(container))
+        steps.add_done_callback(_log_failure)
         await stop.wait()
+        steps.cancel()
+        await asyncio.gather(steps, return_exceptions=True)
     finally:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(sig)
         await container.stop()
+
+
+def _log_failure(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        logger.error("契約シナリオの操作に失敗した", exc_info=exc)

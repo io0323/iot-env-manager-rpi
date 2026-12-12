@@ -94,17 +94,18 @@ external/iot-common-spec/   submodule（v0.2.7）
 
 1. 設定を読み、検証する。誤りがあれば起動しない（NFR-08）
 2. 状態ディレクトリのロックファイル `app04.lock` に `fcntl.flock(LOCK_EX | LOCK_NB)` を掛ける。取れなければ「別の app04 が動いている」とログに出して終了コード 1 で止まる
-3. BootRecord を読み、reset\_reason を決める（下の表）。印は読んだら消して fsync する
-4. DB を開き、Alembic の版を確かめる（`app04 serve` は未適用の移行があれば起動しない。適用は `app04 db upgrade`）
+3. DB を開き、Alembic の版を確かめる。未適用の移行があれば終了コード 2 で止まり、**正常停止の印は消さない**（OQ-10。適用は `app04 db upgrade`）
+4. BootRecord を読み、reset\_reason を決める（下の表）。印は読んだら消して fsync する
 5. 前回の起動で active のまま残った保持を ended（restarted）にする（D1）
 6. boot\_id（16進小文字8桁）を作り、EnvelopeBuilder と SeqCounter を用意する
-7. MqttLink を起動する：LWT（state offline、retain、seq は進めずに peek の値）を登録して接続 → state(online、retain）→ event BOOT を1回 → 購読
-8. Ingestor・DbWriter・RequestTracker・HoldManager・ScheduleLoop・Notifier・定期処理を起動する
+7. DbWriter を起動し、集約を集計し直す（OQ-7、第5章）。購読の直後に届く電文も保存できるよう、書き込みは MQTT より先に動かす
+8. MqttLink を起動する：LWT（state offline、retain、seq は進めずに peek の値）を登録して接続 → state(online、retain）→ event BOOT を1回 → 購読
+9. Ingestor・RequestTracker・HoldManager・ScheduleLoop・Notifier・定期処理を起動する
 
 - 再接続では state(online) を出し直すが、BOOT は出さない（第0章、#58）
 - 接続できない間も画面と API は保存済みのデータで動く（NFR-09）。BOOT は最初の接続に成功したときに1回だけ出す
 
-* 手順 1〜3（設定・ロック・起動要因の判定）は lifespan の中でなく、uvicorn を起動する前に `app04 serve` が行う。lifespan で失敗すると uvicorn の終了コードが 3 になり、「取れなければ 1」を守れないため（P1 で変更）。契約シナリオは一時ディレクトリを状態ディレクトリに使う
+* 手順 1〜4（設定・ロック・DB の版の確認・起動要因の判定）は lifespan の中でなく、uvicorn を起動する前に `app04 serve` が行う。lifespan で失敗すると uvicorn の終了コードが 3 になり、「取れなければ 1」を守れないため（P1 で変更）。契約シナリオは一時ディレクトリを状態ディレクトリに使う
 
 ### 停止の順序
 
@@ -112,7 +113,7 @@ external/iot-common-spec/   submodule（v0.2.7）
 2. ScheduleLoop・HoldManager を止める（release は送らない。保持はリースの期限で戻る）
 3. RequestTracker を止め、未完了の要求はそのまま残す（次の起動で pending のものは failed（gateway\_timeout）にする）
 4. DbWriter の待ち行列を書き切る
-5. state(offline、retain）を発行して切断する
+5. 未通知の DATA\_DROPPED があれば出し、state(offline、retain）を発行して切断する
 6. 正常停止の印を書いて fsync する。最後にロックを外す
 
 ### reset\_reason の判定（D2）
@@ -132,6 +133,8 @@ external/iot-common-spec/   submodule（v0.2.7）
 - 印と OS の boot\_id のファイルが壊れていても起動は止めず、warning をログに出して record\_unreadable（unknown）とする
 - 判定は `domain/boot.py` の純粋な関数、ファイルの読み書きは `adapters/system/boot_record.py`。OS の boot\_id の取得は注入できるようにし、テストでは固定値を渡す
 - platform\_reason の値は作品03に合わせる（結合テスト S4b と同じ観点で確かめられる）
+
+* 区別できないこと（作品03と同じ）：正常に止めてから OS を再起動すると software になる。起動の途中（手順4より後）で失敗すると印が書かれず、次の起動は同じ OS なら watchdog になる。移行の不足だけは手順3を先にして避ける（OQ-10、README の既知の制約）
 
 ## 4. 取り込みとデータ品質
 
@@ -213,6 +216,8 @@ SQLite（WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`auto_vacuum=INCREME
 - 計測値以外の書き込み（要求・保持・スケジュール・通知）は `DbWriter.submit(op)` で同じタスクに直列に入れ、結果を Future で返す。SQLite の書き手を1つに保つ
 - 書き込みに失敗したらバッチ単位で3回まで再試行し、続けて失敗したら通知する
 
+* 捨てたら app-01 名義の event DATA\_DROPPED（warning、detail は作品03 v0.9.6 と同じ形の {source: "db\_writer", count: 前回の通知から捨てた件数}）を60秒ごとにまとめて1件出す。捨てていない間は出さない。切断中に捨てた分は再接続後に出す。停止時は state(offline) の前に未通知の分を出す（共通仕様 第6章、OQ-6。detail の形は OQ-11）
+
 ### 集約と保持
 
 | 処理 | 時刻（Asia/Tokyo） | 内容 |
@@ -223,6 +228,8 @@ SQLite（WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`auto_vacuum=INCREME
 
 - 平均 = sum / count、標準偏差 = sqrt(sumsq / count − 平均²)（母標準偏差）。長い期間も集約から正確に出す
 - 想定構成（約10チャネル、1〜10秒周期）で readings\_raw は7日で約400万行。2年運用で DB 2GB 以内（NFR-03）は P6 で実測する
+
+* 起動時の集計し直し（OQ-7）：readings\_1m は最後の区間の10分前から今までを raw から（raw の保持期間7日より前は除く）、readings\_1h は最後の区間の2時間前から 1m で集計し直す。10分を超える停止でも集約が漏れない
 
 ## 6. 要求と保持
 
@@ -330,7 +337,7 @@ SQLite（WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`auto_vacuum=INCREME
 | 画面 | 更新 | 追加の決め事 |
 | --- | --- | --- |
 | / ダッシュボード | 最新値カード・機器・モード・イベントを5秒ごと（`hx-trigger="every 5s"`） | MQTT 切断中は「データ更新停止中（最終受信：時刻）」の帯。stale は「更新停止」、fault は「センサー故障」、不明は「状態不明」の印 |
-| /charts | 操作時のみ | 粒度の自動選択：6時間以下 raw、48時間以下 1m、それより長ければ 1h。周期の3倍を超えた間隔で線を切る |
+| /charts | 操作時のみ | 粒度の自動選択：6時間以下 raw、48時間以下 1m、それより長ければ 1h。選んだ粒度の保持期間が期間の始まりまで届かなければ、届く粒度まで上げる（OQ-8。/stats も同じ。応答に使った粒度を入れる）。周期の3倍を超えた間隔で線を切る |
 | /analytics | 操作時のみ | 第9章 |
 | /control | 出力カードを5秒ごと、要求の経過を終端まで1秒ごと | 終端状態の部分は HTTP 286 を返して htmx のポーリングを止める。出力ごとに「単発」「保持」「解除」、保持中は残り時間。対象が offline・不明、MQTT 切断中はボタンを無効化 |
 | /schedules | 操作時のみ | 次回の予定時刻と実行履歴（window は送り直しの件数と失敗数） |
@@ -475,7 +482,7 @@ pandas は分析とレポートだけで使い、同期の読み出し専用エ�
 | 3秒 | スケジュールの発火（pulse、schedule\_id 1、planned\_at = 3秒の時刻） | schedule\_request\_id |
 | 4〜19秒 | 保持（pump、lease\_s 9、3秒ごとに新しい request\_id） | lease\_renewal |
 
-観測の時間のあと、キットが mcu-cpp-01 の役で ts を10分ずらした telemetry を送り、作品04が CLOCK\_SKEW を発行しないことを確かめる（no\_clock\_skew\_event、v0.2.8）。作品04は BOOT 以外の event を出さないので、特別な操作は要らない。
+観測の時間のあと、キットが mcu-cpp-01 の役で ts を10分ずらした telemetry を送り、作品04が CLOCK\_SKEW を発行しないことを確かめる（no\_clock\_skew\_event、v0.2.8）。作品04が MQTT に出す event は BOOT と DATA\_DROPPED（あふれたときだけ）で、CLOCK\_SKEW は出さないので、特別な操作は要らない。
 
 - lease\_s 9 は契約シナリオだけの値（通常は60秒）。保持の内部は本番と同じ HoldManager、スケジュールも本番と同じ発火の処理を通す
 - 契約の相手役は gw-01 の state を出さないので、gw-01 は「不明」のままで、request は送られる（第6章）
@@ -500,8 +507,14 @@ P6 のあと、iot-system-integration の P5 で本物の作品04を結合する
 
 | # | 論点 | 選択肢 | 推奨 | 状態 |
 | --- | --- | --- | --- | --- |
-| OQ-1 | CLOCK\_SKEW の発行元（第6章が「03、04」としていた） | A：04 は MQTT に出さず記録と /health だけ／B：app-01 名義で出す | A | 決定（2026-12-11、io、共通仕様 v0.2.8 #65）：A。gw-01 自身の時刻ずれは作品04の記録と画面で見えるようにする。キットの no\_clock\_skew\_event を完了条件に入れる |
-| OQ-2 | 週次レポートの PDF（D5 で本版は作らない） | WeasyPrint／kaleido／作らない | 実機フェーズで Raspberry Pi への導入負荷を見てから決める | 実機フェーズ |
-| OQ-3 | 画面の SSE（D6 で本版はポーリング） | SSE／ポーリングのまま | ポーリングのまま。実機で負荷が問題になれば見直す | 実機フェーズ |
-| OQ-4 | 作品03が出す CLOCK\_SKEW の detail（v0.9.6 は {device\_id, ts}）が共通仕様にない。画面で「どの機器がずれたか」を出すには項目の定めが要る | A：v0.2.9 で detail を {device\_id, ts}（任意項目）と定め、Schema の CLOCK\_SKEW の分岐で検査する／B：定めず、画面は生の JSON を出すだけ | A。作品03の現行の値をそのまま採れば変更は最小。決まるまでは B の表示にとどめる | 未決（v0.2.9 の候補） |
-| OQ-5 | 第3章は「platform\_reason は作品03に合わせる」としながら、表の値（first\_boot）と、記録・OS の boot\_id が読めないときの扱いが作品03と違っていた（P1 で発見） | A：reset\_reason は第3章のまま、名前だけそろえる／B：作品03 v0.9.6 の6行の表をそのまま採る（読めないときは unknown） | B | 決定（2026-12-12、io）：B。第3章の表を6行に直した。P2 の最初に実装を直す |
+| OQ-1 | CLOCK\_SKEW の発行元（第6章が「03、04」としていた） | A：04 は MQTT に出さず記録と /health だけ／B：app-01 名義で出す | A | 決定（2026-12-11、io、共通仕様 v0.2.8 #65）：A。gw-01 自身の時刻ずれは作品04の記録と画面で見えるようにする |
+| OQ-2 | 週次レポートの PDF（D5 で本版は作らない） | WeasyPrint／kaleido／作らない | 実機フェーズで導入負荷を見てから決める | 実機フェーズ |
+| OQ-3 | 画面の SSE（D6 で本版はポーリング） | SSE／ポーリングのまま | ポーリングのまま | 実機フェーズ |
+| OQ-4 | 作品03の CLOCK\_SKEW の detail（v0.9.6 は {device\_id, ts}）が共通仕様にない | A：v0.2.9 で {device\_id, ts}（任意）と定める／B：定めず生の JSON を出す | A。決まるまでは B の表示 | 未決（v0.2.9 の候補） |
+| OQ-5 | 第3章の platform\_reason と読めないときの扱いが作品03と違っていた | A：名前だけそろえる／B：作品03 の6行の表を採る | B | 決定（2026-12-12、io）：B |
+| OQ-6 | 書き込み待ちがあふれたときの DATA\_DROPPED（共通仕様は発行元「03、04」、詳細設計は出さない） | A：共通仕様どおり出す／B：出さず仕様を 03 だけに直す | A | 決定（2026-12-12、io）：A。60秒ごとにまとめて1件（第5章） |
+| OQ-7 | 10分を超えて止まると集約が漏れる | 起動時に集計し直す／そのまま | 集計し直す | 決定（2026-12-12、io）：起動時に集計し直す（第5章） |
+| OQ-8 | auto で古い期間を指すと消えた粒度を選んで空になる | 粗い粒度に上げる／空のまま | 上げる | 決定（2026-12-12、io）：届く粒度まで上げる（第8章） |
+| OQ-9 | iotspec-sim の開始時刻が固定で、流すと全電文が時刻ずれになる | 共通仕様に --start now を足す／作品04で差し替え | 足す | 共通仕様待ち（v0.2.9 の候補）。それまでは結合テストで差し替え |
+| OQ-10 | 移行を忘れて起動に失敗すると次が watchdog になる | 版の確認を BootRecord より先に／そのまま | 先に | 決定（2026-12-12、io）：先に（第3章） |
+| OQ-11 | DATA\_DROPPED の detail の形が共通仕様にない | v0.2.9 で {source, count} と定める／定めない | 定める（作品03 v0.9.6 と同じ） | 未決（v0.2.9 の候補） |

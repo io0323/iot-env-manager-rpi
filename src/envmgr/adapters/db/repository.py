@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -15,12 +16,16 @@ from envmgr.adapters.db.models import (
     ClockSkewFinding,
     Device,
     Event,
+    Hold,
     LatestActuator,
     LatestReading,
     ReadingRaw,
+    Request,
+    User,
 )
 from envmgr.adapters.db.time import from_ms, to_ms
-from envmgr.domain.access import Role, as_role
+from envmgr.domain.access import Identity, as_role
+from envmgr.domain.holds import HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
 from envmgr.domain.stats import Resolution, Summary
 from envmgr.services.records import (
@@ -30,8 +35,11 @@ from envmgr.services.records import (
     DbStatus,
     DeviceRecord,
     EventRecord,
+    HoldRecord,
     RawPoint,
     ReadingRecord,
+    RequestRecord,
+    UserRecord,
 )
 
 __all__ = ["SqliteRepository"]
@@ -186,6 +194,7 @@ class SqliteRepository:
         start: datetime | None = None,
         end: datetime | None = None,
         before: tuple[datetime, str] | None = None,
+        exclude_codes: Sequence[str] = (),
         limit: int,
     ) -> list[EventRecord]:
         t = Event
@@ -198,6 +207,8 @@ class SqliteRepository:
             statement = statement.where(t.ts >= to_ms(start))
         if end is not None:
             statement = statement.where(t.ts < to_ms(end))
+        if exclude_codes:
+            statement = statement.where(t.code.not_in(exclude_codes))
         if before is not None:
             statement = statement.where(tuple_(t.ts, t.msg_id) < (to_ms(before[0]), before[1]))
         return [
@@ -252,6 +263,95 @@ class SqliteRepository:
             statement = statement.where(t.device_id == device_id)
         return group_outages((r[0], r[1], from_ms(r[2])) for r in await self._all(statement))
 
-    async def token_role(self, token_hash: str) -> Role | None:
-        rows = await self._all(select(ApiToken.role).where(ApiToken.token_hash == token_hash))
-        return as_role(rows[0][0]) if rows else None
+    async def request(self, request_id: str) -> RequestRecord | None:
+        rows = await self._all(
+            select(Request.__table__).where(Request.request_id == request_id).limit(1)
+        )
+        return _request(rows[0]) if rows else None
+
+    async def requests(
+        self, *, before: tuple[datetime, str] | None = None, limit: int
+    ) -> list[RequestRecord]:
+        t = Request
+        statement = (
+            select(t.__table__).order_by(t.created_at.desc(), t.request_id.desc()).limit(limit)
+        )
+        if before is not None:
+            statement = statement.where(
+                tuple_(t.created_at, t.request_id) < (to_ms(before[0]), before[1])
+            )
+        return [_request(r) for r in await self._all(statement)]
+
+    async def hold(self, hold_id: int) -> HoldRecord | None:
+        rows = await self._all(select(Hold.__table__).where(Hold.id == hold_id))
+        return _hold(rows[0]) if rows else None
+
+    async def holds(
+        self,
+        *,
+        status: HoldStatus | None = None,
+        before: tuple[datetime, int] | None = None,
+        limit: int,
+    ) -> list[HoldRecord]:
+        t = Hold
+        statement = select(t.__table__).order_by(t.started_at.desc(), t.id.desc()).limit(limit)
+        if status is not None:
+            statement = statement.where(t.status == status)
+        if before is not None:
+            statement = statement.where(tuple_(t.started_at, t.id) < (to_ms(before[0]), before[1]))
+        return [_hold(r) for r in await self._all(statement)]
+
+    async def token(self, token_hash: str) -> Identity | None:
+        rows = await self._all(
+            select(ApiToken.name, ApiToken.role).where(ApiToken.token_hash == token_hash)
+        )
+        return Identity("token", rows[0][0], as_role(rows[0][1])) if rows else None
+
+    async def user(self, name: str) -> UserRecord | None:
+        rows = await self._all(
+            select(User.name, User.role, User.password_hash).where(User.name == name)
+        )
+        return UserRecord(rows[0][0], as_role(rows[0][1]), rows[0][2]) if rows else None
+
+
+def _request(r: Any) -> RequestRecord:
+    return RequestRecord(
+        request_id=r.request_id,
+        origin=r.origin,
+        kind=r.kind,
+        target=r.target,
+        op=r.op,
+        args=r.args,
+        lease_s=r.lease_s,
+        created_at=from_ms(r.created_at),
+        created_by=r.created_by,
+        hold_id=r.hold_id,
+        schedule_id=r.schedule_id,
+        planned_at=from_ms(r.planned_at),
+        status=r.status,
+        reason=r.reason,
+        detail=r.detail,
+        cmd_id=r.cmd_id,
+        attempts=r.attempts,
+        first_sent_at=from_ms(r.first_sent_at),
+        last_sent_at=from_ms(r.last_sent_at),
+        accepted_at=from_ms(r.accepted_at),
+        finished_at=from_ms(r.finished_at),
+        late_status=r.late_status,
+    )
+
+
+def _hold(r: Any) -> HoldRecord:
+    return HoldRecord(
+        id=r.id,
+        target=r.target,
+        actuator_id=r.actuator_id,
+        level=r.level,
+        lease_s=r.lease_s,
+        started_at=from_ms(r.started_at),
+        until=from_ms(r.until),
+        created_by=r.created_by,
+        status=r.status,
+        end_reason=r.end_reason,
+        ended_at=from_ms(r.ended_at),
+    )

@@ -22,6 +22,7 @@ from envmgr.constants import (
     DEFAULT_MQTT_URL,
     DEFAULT_STATE_DIR,
     DEFAULT_TIMEZONE,
+    SESSION_SECRET_MIN_BYTES,
     SETTINGS_ENV_PREFIX,
 )
 
@@ -79,6 +80,10 @@ class Settings(StorageSettings):
     """MQTT ブローカー（mqtt://host:port）。ユーザー名は app-01 固定。"""
     mqtt_password: SecretStr
     """MQTT のパスワード（必須、秘密）。"""
+    session_secret: SecretStr
+    """画面のセッションの Cookie に署名する鍵（必須、秘密、32バイト以上）。"""
+    cookie_secure: bool = False
+    """セッションの Cookie に Secure を付ける（HTTPS で配信するとき true にする）。"""
     state_dir: Path = Path(DEFAULT_STATE_DIR)
     """ロック、正常停止の印、OS の boot_id を置くディレクトリ。"""
     profiles_dir: Path = PROFILE_DIR
@@ -95,6 +100,13 @@ class Settings(StorageSettings):
     def _check_password(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value():
             raise ValueError("空にできない")
+        return value
+
+    @field_validator("session_secret")
+    @classmethod
+    def _check_session_secret(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value().encode()) < SESSION_SECRET_MIN_BYTES:
+            raise ValueError(f"{SESSION_SECRET_MIN_BYTES} バイト以上にする")
         return value
 
     @field_validator("profiles_dir")

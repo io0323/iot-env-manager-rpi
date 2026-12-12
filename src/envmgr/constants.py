@@ -62,7 +62,7 @@ PUBLISH_RETRY_INTERVAL_S: Final = 0.05
 
 # --- 停止 ---
 SHUTDOWN_PUBLISH_TIMEOUT_S: Final = 5.0
-"""停止時の state(offline) の発行を待つ上限。"""
+"""停止時の発行（DATA_DROPPED、state(offline)）を待つ上限。それぞれに当てる。"""
 
 # --- DB（詳細設計 第5章） ---
 DEFAULT_DB_PATH: Final = "./var/app04.db"
@@ -89,6 +89,8 @@ RETENTION_1M_DAYS: Final = 90
 RETENTION_1H_DAYS: Final = 2 * 365
 RETENTION_EVENTS_DAYS: Final = 365
 RETENTION_CLOCK_SKEW_DAYS: Final = 365
+RETENTION_REQUESTS_DAYS: Final = 365
+RETENTION_HOLDS_DAYS: Final = 365
 AGGREGATE_1M_AT_SECOND: Final = 5
 AGGREGATE_1H_AT_MINUTE: Final = 5
 RETENTION_AT_HOUR: Final = 3
@@ -105,6 +107,43 @@ PAGE_LIMIT_MAX: Final = 100
 API_PREFIX: Final = "/api/v1"
 API_TOKEN_PREFIX: Final = "app04_"
 API_TOKEN_BYTES: Final = 32
+
+# --- 常駐タスクの待ち（第6章） ---
+TICKER_MAX_WAIT_S: Final = 5.0
+"""次の期限までの待ちの上限。時計が進められたときに気付くため。"""
+TICKER_RETRY_S: Final = 1.0
+"""処理が例外で終わったとき、次に試すまでの間隔。"""
+
+# --- 保持（第6章「保持」、D1） ---
+HOLD_LEASE_S: Final = 60
+"""保持の lease_s（固定）。更新はこの3分の1（iotspec の LEASE_RENEW_DIVISOR）ごと。"""
+HOLD_MAX_HOURS: Final = 24
+HOLD_PRESETS_MIN: Final[tuple[int, ...]] = (15, 60)
+"""画面で選ぶ保持時間（分）。ほかに「指定時刻まで」。"""
+CONTRACT_LEASE_S: Final = 9
+"""契約シナリオだけの lease_s（第11章）。"""
+
+# --- 認証（第8章「認証と権限」） ---
+SESSION_SECRET_MIN_BYTES: Final = 32
+SESSION_COOKIE_NAME: Final = "app04_session"
+SESSION_MAX_AGE_S: Final = 12 * 60 * 60
+CSRF_HEADER: Final = "X-CSRF-Token"
+CSRF_TOKEN_BYTES: Final = 32
+LOGIN_MAX_FAILURES: Final = 5
+LOGIN_LOCK_S: Final = 15 * 60
+LOGIN_TRACKED_NAMES_MAX: Final = 10_000
+"""失敗を数えるユーザー名の数の上限（知らない名前を送り続けられてもメモリを使い切らない）。"""
+USER_NAME_MAX: Final = 64
+
+# --- 画面（第8章「画面の更新」） ---
+DASHBOARD_EVENTS: Final = 10
+"""ダッシュボードの直近のイベントの件数（基本設計 第5章）。"""
+CONTROL_REQUESTS: Final = 10
+"""/control に並べる直近の要求の件数。"""
+CLOCK_SKEW_SHOWN_H: Final = 24
+"""ダッシュボードの機器欄に時刻ずれを出す時間。"""
+LINE_GAP_FACTOR: Final = 3
+"""点の間隔が周期のこの倍を超えたら線を切る（第5章・第8章）。"""
 
 # --- 過去データの生成（第10章「模擬データ」） ---
 SEED_HISTORY_MAX_DAYS: Final = RETENTION_1H_DAYS

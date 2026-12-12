@@ -187,6 +187,10 @@ class DeviceRegistry:
     def note_seen(self, envelope: Envelope, received_at: datetime) -> None:
         self._record(envelope.device_id).last_seen_at = received_at
 
+    def apply_system_mode(self, device_id: str, mode: str) -> None:
+        """SYSTEM_MODE_CHANGED（共通仕様 第6章）。次の state を待たずにモードの表示を変える。"""
+        self._record(device_id).mode = mode
+
     def apply_state(self, envelope: Envelope, received_at: datetime) -> None:
         payload = envelope.payload
         record = self._record(envelope.device_id)

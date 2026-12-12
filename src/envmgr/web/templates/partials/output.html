@@ -1,0 +1,15 @@
+{% set o = view.output %}
+{% set current = o.current %}
+<p>いまの{% include "partials/current.html" %}</p>
+{% if o.device_status != "online" %}<p><span class="mark {{ o.device_status }}">{{ texts.DEVICE_STATUS[o.device_status] }}</span></p>{% endif %}
+{% if o.hold %}
+<p><span class="mark accepted">保持中</span> {{ "%g" | format(o.hold.level / 10) }}%、残り {{ (o.hold.until - now) | duration }}（{{ local(o.hold.until) }} まで）</p>
+{% endif %}
+<div class="buttons">
+  {% for action, label in [("once", "単発"), ("hold", "保持"), ("release", "解除")] %}
+  <button type="button" hx-post="{{ view.path }}/{{ action }}" hx-target="#result-{{ view.key }}"
+    {%- if action != "release" %} hx-include="#form-{{ view.key }}"{% endif %}
+    {%- if view.blocked %} disabled title="{{ view.blocked }}"{% endif %}>{{ label }}</button>
+  {% endfor %}
+</div>
+{% if view.blocked %}<p class="sub">{{ view.blocked }}</p>{% endif %}

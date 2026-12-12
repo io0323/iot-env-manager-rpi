@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from envmgr.domain.access import Role
+from envmgr.domain.holds import EndReason, HoldStatus
+from envmgr.domain.requests import FailureDetail, Origin, Progress, RequestStatus
+
 __all__ = [
     "ActuatorRecord",
     "BucketPoint",
@@ -13,9 +17,12 @@ __all__ = [
     "DbStatus",
     "DeviceRecord",
     "EventRecord",
+    "HoldRecord",
     "RawPoint",
     "ReadingRecord",
     "Record",
+    "RequestRecord",
+    "UserRecord",
 ]
 
 
@@ -127,3 +134,77 @@ class DbStatus:
     ok: bool
     revision: str | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class RequestRecord:
+    """要求1件（requests）。"""
+
+    request_id: str
+    origin: Origin
+    kind: str
+    target: str
+    op: str
+    args: dict[str, Any] | None
+    lease_s: int | None
+    created_at: datetime
+    created_by: str
+    hold_id: int | None = None
+    schedule_id: int | None = None
+    planned_at: datetime | None = None
+    status: RequestStatus = "pending"
+    reason: str | None = None
+    detail: FailureDetail | None = None
+    """作品04が自分で failed にしたときの内訳。"""
+    cmd_id: str | None = None
+    attempts: int = 0
+    first_sent_at: datetime | None = None
+    last_sent_at: datetime | None = None
+    accepted_at: datetime | None = None
+    finished_at: datetime | None = None
+    late_status: RequestStatus | None = None
+    """自分で failed にしたあとで届いた、作品03の結果。"""
+
+    @property
+    def progress(self) -> Progress:
+        return Progress(
+            self.status, self.attempts, self.first_sent_at, self.last_sent_at, self.accepted_at
+        )
+
+    def payload(self) -> dict[str, Any]:
+        """request の payload。再送でも同じ中身になる。"""
+        payload: dict[str, Any] = {
+            "request_id": self.request_id,
+            "kind": self.kind,
+            "target": self.target,
+            "op": self.op,
+        }
+        if self.args is not None:
+            payload["args"] = self.args
+        if self.lease_s is not None:
+            payload["lease_s"] = self.lease_s
+        return payload
+
+
+@dataclass(frozen=True)
+class HoldRecord:
+    """保持1件（holds）。"""
+
+    id: int
+    target: str
+    actuator_id: str
+    level: int
+    lease_s: int
+    started_at: datetime
+    until: datetime
+    created_by: str
+    status: HoldStatus = "active"
+    end_reason: EndReason | None = None
+    ended_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class UserRecord:
+    name: str
+    role: Role
+    password_hash: str

@@ -1,0 +1,61 @@
+{% extends "layout.html" %}
+{% block title %}イベント{% endblock %}
+{% block main %}
+<h1>イベント</h1>
+<form method="get" action="/events" class="row">
+  <label>期間
+    <select name="range">
+      {% for key, (label, _) in ranges.items() %}
+      <option value="{{ key }}"{% if key == selected.range %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>機器
+    <select name="device">
+      <option value="">すべて</option>
+      {% for d in devices %}
+      <option{% if d == selected.device %} selected{% endif %}>{{ d }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>重大度
+    <select name="severity">
+      <option value="">すべて</option>
+      {% for s in ["info", "warning", "critical"] %}
+      <option{% if s == selected.severity %} selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">表示</button>
+</form>
+
+{% if outages %}
+<h2>上位（gw-01）との接続断</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>機器</th><th>始まり</th><th>復旧</th><th>長さ</th></tr></thead>
+    <tbody>
+      {% for o in outages %}
+      <tr>
+        <td>{{ o.device_id }}</td>
+        <td class="time">{{ local(o.lost_at) }}</td>
+        <td class="time">{% if o.restored_at %}{{ local(o.restored_at) }}{% else %}<span class="mark warning">続いている</span>{% endif %}</td>
+        <td>{{ ((o.restored_at or now) - o.lost_at) | duration }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<h2>履歴</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>時刻</th><th>機器</th><th>重大度</th><th>コード</th><th>詳細</th></tr></thead>
+    <tbody>{% include "partials/event_rows.html" %}</tbody>
+  </table>
+</div>
+{% if next_cursor %}
+<p><a href="/events?{{ {'range': selected.range, 'device': selected.device, 'severity': selected.severity, 'cursor': next_cursor} | urlencode }}">さらに古いイベント</a></p>
+{% endif %}
+{% endblock %}

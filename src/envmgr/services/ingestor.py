@@ -14,7 +14,7 @@
 
 自分の電文（トピックの device_id が app-01。request/ack を除く）は判定の対象にしない。
 telemetry・event・state と時刻ずれの記録（同一機器1時間に1行）は RecordSink（DbWriter）へ渡す。
-request/ack の処理（RequestTracker）は P3。
+request/ack は DbWriter を経ずに RequestAckSink（RequestTracker）へ渡す。
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import Any, Final, Literal, Protocol
 
 from iotspec.constants import (
     CLOCK_SKEW_EVENT_INTERVAL_S,
+    DEVICE_GW_01,
     KIND_EVENT,
     KIND_REQUEST_ACK,
     KIND_STATE,
@@ -87,6 +88,8 @@ stale_transitions は DeviceRegistry、queue_dropped は DbWriter が数え、/h
 INGEST_COUNTER_NAMES: Final = COUNTER_NAMES[:-2]
 """このうち Ingestor が数えるもの。"""
 
+SYSTEM_MODE_CHANGED: Final = "SYSTEM_MODE_CHANGED"
+
 _SEQ_MODULO = UINT32_MAX + 1
 _HALF_SEQ_RANGE = _SEQ_MODULO // 2
 _SENDER_CHECKED_KINDS = frozenset({KIND_TELEMETRY, KIND_EVENT, KIND_STATE})
@@ -94,18 +97,18 @@ _SENDER_CHECKED_KINDS = frozenset({KIND_TELEMETRY, KIND_EVENT, KIND_STATE})
 
 
 class RequestAckSink(Protocol):
-    """request/ack の受け口。P3 で RequestTracker が実装する。"""
+    """request/ack の受け口（RequestTracker）。"""
 
     def on_request_ack(self, envelope: Envelope, received_at: datetime) -> None: ...
 
 
 class LoggingRequestAckSink:
-    """P1 の request/ack の受け口：ログに出して捨てる。"""
+    """request/ack をログに出して捨てる（RequestTracker を使わないテストの既定）。"""
 
     def on_request_ack(self, envelope: Envelope, received_at: datetime) -> None:
         payload = envelope.payload
         logger.info(
-            "request/ack を受信（P3 で RequestTracker に渡す）: request_id=%s status=%s reason=%s",
+            "request/ack を受信: request_id=%s status=%s reason=%s",
             payload.get("request_id"),
             payload.get("status"),
             payload.get("reason"),
@@ -318,6 +321,14 @@ class Ingestor:
         )
         return self._dispatch(result, received_at)
 
+    def _apply_mode_change(self, envelope: Envelope) -> None:
+        payload = envelope.payload
+        if payload["code"] != SYSTEM_MODE_CHANGED or envelope.device_id != DEVICE_GW_01:
+            return
+        mode = (payload.get("detail") or {}).get("to")
+        if isinstance(mode, str):
+            self.registry.apply_system_mode(envelope.device_id, mode)
+
     # 9. 種類ごとの処理
     def _dispatch(self, result: IngestResult, received_at: datetime) -> IngestResult:
         envelope = result.envelope
@@ -331,6 +342,7 @@ class Ingestor:
             self.records.put([_device_record(envelope, received_at)])
         elif kind == KIND_EVENT:
             self.registry.note_seen(envelope, received_at)
+            self._apply_mode_change(envelope)
             self.records.put([_event_record(result, envelope, received_at)])
         elif kind == KIND_REQUEST_ACK:
             self.ack_sink.on_request_ack(envelope, received_at)

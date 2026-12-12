@@ -29,6 +29,7 @@ from envmgr.adapters.db.maintenance import (
     series_of,
 )
 from envmgr.adapters.db.models import Base
+from envmgr.adapters.db.operations import _add_hold, _add_request
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.adapters.db.time import to_ms
@@ -38,7 +39,7 @@ from envmgr.services.records import BucketPoint
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.writer import DbWriter
 from tests.helpers import T0, FakeLink, virtual_clock
-from tests.records import CPP, GW, at, make_event, make_reading, make_skew
+from tests.records import CPP, GW, at, make_event, make_hold, make_reading, make_request, make_skew
 
 JST = ZoneInfo("Asia/Tokyo")
 MINUTE = timedelta(minutes=1)
@@ -283,6 +284,8 @@ async def test_retention_boundaries(store: SqliteStore, write_engine: AsyncEngin
         "readings_1h": ("bucket_ts", 730),
         "events": ("ts", 365),
         "clock_skew_findings": ("detected_at", 365),
+        "requests": ("created_at", 365),
+        "holds": ("started_at", 365),
     }
     assert expire_targets() == list(days)
     ms = timedelta(milliseconds=1)
@@ -300,6 +303,11 @@ async def test_retention_boundaries(store: SqliteStore, write_engine: AsyncEngin
         ]
     )
     async with write_engine.begin() as conn:
+        for i, offset in enumerate((timedelta(0), ms)):
+            record = make_request(now - 365 * DAY - offset, f"r{i}")
+            await _add_request(record, conn)
+            hold = make_hold(now - 365 * DAY - offset)
+            await _add_hold(hold, conn)
         for table in ("readings_1m", "readings_1h"):
             for offset in (timedelta(0), ms):
                 await conn.execute(

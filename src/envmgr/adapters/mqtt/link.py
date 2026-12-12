@@ -127,6 +127,7 @@ class MqttLink:
         self._stopping = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._boot_sent = False
+        self._ready = asyncio.Event()
         self._last_received_at: datetime | None = None
         self.connect_count = 0
         """接続に成功した回数（観測用）。"""
@@ -136,6 +137,14 @@ class MqttLink:
     @property
     def connected(self) -> bool:
         return self._client is not None
+
+    @property
+    def ready(self) -> bool:
+        """購読まで終わったか。それまでに request を送ると、request/ack を受け損なう。"""
+        return self._ready.is_set()
+
+    async def wait_ready(self) -> None:
+        await self._ready.wait()
 
     @property
     def last_received_at(self) -> datetime | None:
@@ -235,6 +244,7 @@ class MqttLink:
             except aiomqtt.MqttError as exc:
                 logger.warning("MQTT の接続が切れた・つながらない: %s", exc)
             finally:
+                self._ready.clear()
                 if self._client is not None:
                     self._client = None
                     logger.info("MQTT 切断")
@@ -261,6 +271,7 @@ class MqttLink:
             logger.info("BOOT を発行: %s", self._boot_detail)
         for topic in self.subscriptions():
             await client.subscribe(topic, qos=SUBSCRIBE_QOS)
+        self._ready.set()
 
         receiver = asyncio.create_task(self._receive(client))
         stopper = asyncio.create_task(self._stopping.wait())

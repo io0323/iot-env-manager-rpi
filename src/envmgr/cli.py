@@ -4,6 +4,7 @@
     app04 --contract-scenario                   契約テスト用の動き（第11章）
     app04 db upgrade                            DB を作り、Alembic の移行を適用
     app04 token create --role R --name N        API トークンを発行（平文は一度だけ表示）
+    app04 user create --role R --name N         画面のユーザーを作る（パスワードは標準入力から）
     app04 seed-history --days N [--seed S]      過去データの一括生成
 
 終了コード：0 正常、1 別の app04 が動いている（ロック）、2 設定の誤り・未適用の移行。
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import secrets
 import sys
@@ -21,9 +23,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from iotspec.clock import SystemClock
+from sqlalchemy.exc import IntegrityError
 
 from envmgr.adapters.db.engine import writer_engine
 from envmgr.adapters.db.migrate import MigrationError, check_migrated, upgrade
+from envmgr.adapters.db.operations import insert_user
 from envmgr.adapters.db.store import SqliteStore, insert_token
 from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import (
@@ -36,16 +40,21 @@ from envmgr.config import (
 from envmgr.constants import (
     API_TOKEN_BYTES,
     API_TOKEN_PREFIX,
+    CONTRACT_LEASE_S,
     DEFAULT_HTTP_HOST,
     DEFAULT_HTTP_PORT,
     EXIT_CONFIG_ERROR,
     EXIT_LOCKED,
     EXIT_OK,
+    HOLD_LEASE_S,
     SEED_HISTORY_DEFAULT_SEED,
     SEED_HISTORY_MAX_DAYS,
+    SESSION_SECRET_MIN_BYTES,
+    USER_NAME_MAX,
 )
 from envmgr.domain.access import ROLES, as_role, hash_token
 from envmgr.lifecycle import Container, build_container
+from envmgr.services.accounts import hash_password
 
 __all__ = ["main"]
 
@@ -74,6 +83,13 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("--role", required=True, choices=ROLES)
     create.add_argument("--name", required=True, type=_name)
 
+    user = sub.add_parser("user", help="画面のユーザー").add_subparsers(
+        dest="user_command", required=True
+    )
+    create_user = user.add_parser("create", help="作る（パスワードは標準入力の1行目）")
+    create_user.add_argument("--role", required=True, choices=ROLES)
+    create_user.add_argument("--name", required=True, type=_user_name)
+
     seed = sub.add_parser("seed-history", help="過去データを DB に直接作る（開発・デモ用）")
     seed.add_argument("--days", required=True, type=_days, help=f"1〜{SEED_HISTORY_MAX_DAYS}")
     seed.add_argument("--seed", type=int, default=SEED_HISTORY_DEFAULT_SEED)
@@ -84,6 +100,13 @@ def _name(text: str) -> str:
     if not text.strip():
         raise argparse.ArgumentTypeError("空にできない")
     return text.strip()
+
+
+def _user_name(text: str) -> str:
+    name = _name(text)
+    if len(name) > USER_NAME_MAX:
+        raise argparse.ArgumentTypeError(f"{USER_NAME_MAX} 文字以内にする")
+    return name
 
 
 def _days(text: str) -> int:
@@ -101,9 +124,9 @@ def _load[S](loader: Callable[..., S], **overrides: object) -> S | int:
         return EXIT_CONFIG_ERROR
 
 
-def _build(settings: Settings) -> Container | int:
+def _build(settings: Settings, *, hold_lease_s: int = HOLD_LEASE_S) -> Container | int:
     try:
-        return build_container(settings)
+        return build_container(settings, hold_lease_s=hold_lease_s)
     except LockHeldError as exc:
         logger.error("%s", exc)
         return EXIT_LOCKED
@@ -132,12 +155,15 @@ def _contract_scenario() -> int:
 
     with tempfile.TemporaryDirectory(prefix="app04-contract-") as directory:
         settings = _load(
-            load_settings, state_dir=Path(directory, "state"), db_path=Path(directory, "app04.db")
+            load_settings,
+            state_dir=Path(directory, "state"),
+            db_path=Path(directory, "app04.db"),
+            session_secret=secrets.token_urlsafe(SESSION_SECRET_MIN_BYTES),  # 画面は動かさない
         )
         if isinstance(settings, int):
             return settings
         upgrade(settings.db_path)
-        container = _build(settings)
+        container = _build(settings, hold_lease_s=CONTRACT_LEASE_S)
         if isinstance(container, int):
             return container
         asyncio.run(run_contract_scenario(container))
@@ -157,8 +183,8 @@ def _db_upgrade() -> int:
     return EXIT_OK
 
 
-def _with_store(action: Callable[[SqliteStore, StorageSettings], Awaitable[None]]) -> int:
-    """移行済みの DB を開いて action を行う。"""
+def _with_store(action: Callable[[SqliteStore, StorageSettings], Awaitable[int | None]]) -> int:
+    """移行済みの DB を開いて action を行う。action が返した終了コード（None は正常）を返す。"""
     settings = _load(load_storage_settings)
     if isinstance(settings, int):
         return settings
@@ -168,15 +194,14 @@ def _with_store(action: Callable[[SqliteStore, StorageSettings], Awaitable[None]
         print(f"app04: {exc}", file=sys.stderr)
         return EXIT_CONFIG_ERROR
 
-    async def run() -> None:
+    async def run() -> int | None:
         engine = writer_engine(settings.db_path)
         try:
-            await action(SqliteStore(engine), settings)
+            return await action(SqliteStore(engine), settings)
         finally:
             await engine.dispose()
 
-    asyncio.run(run())
-    return EXIT_OK
+    return asyncio.run(run()) or EXIT_OK
 
 
 def _token_create(role: str, name: str) -> int:
@@ -190,6 +215,35 @@ def _token_create(role: str, name: str) -> int:
         )
         print("API トークンを発行した。再表示はできないので、ここで控える", file=sys.stderr)
         print(token)
+
+    return _with_store(action)
+
+
+def _read_password() -> str:
+    """端末からなら表示せずに読み、そうでなければ標準入力の1行目を読む。"""
+    if sys.stdin.isatty():
+        return getpass.getpass("パスワード: ")
+    return sys.stdin.readline().rstrip("\r\n")
+
+
+def _user_create(role: str, name: str) -> int:
+    password = _read_password()
+    if not password:
+        print("app04: パスワードを空にできない", file=sys.stderr)
+        return EXIT_CONFIG_ERROR
+
+    async def action(store: SqliteStore, _: StorageSettings) -> int | None:
+        try:
+            await store.transaction(
+                lambda conn: insert_user(
+                    conn, name, as_role(role), hash_password(password), SystemClock().now()
+                )
+            )
+        except IntegrityError:
+            print(f"app04: ユーザー {name} はもういる", file=sys.stderr)
+            return EXIT_CONFIG_ERROR
+        print(f"ユーザー {name}（{role}）を作った")
+        return None
 
     return _with_store(action)
 
@@ -222,6 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         return _db_upgrade()
     if args.command == "token":
         return _token_create(args.role, args.name)
+    if args.command == "user":
+        return _user_create(args.role, args.name)
     if args.command == "seed-history":
         return _seed_history(args.days, args.seed)
     _parser().print_help()

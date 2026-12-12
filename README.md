@@ -9,7 +9,7 @@ request として送ります。アクチュエーターは直接動かしませ
 - 書類：[要件定義・基本設計](docs/design/01-requirements-basic-design.md)、[詳細設計](docs/design/02-detailed-design.md)、
   [テスト仕様](docs/test-spec.md)、[未決事項](docs/open-questions.md)
 - 技術：Python 3.12、uv、FastAPI、uvicorn（1ワーカー）、aiomqtt、pydantic-settings、
-  SQLAlchemy 2・Alembic・SQLite（WAL）、APScheduler
+  SQLAlchemy 2・Alembic・SQLite（WAL）、APScheduler、Jinja2・htmx・Plotly.js（同梱。CDN は使わない）、argon2-cffi
 
 ## 動かし方
 
@@ -25,9 +25,29 @@ make mosquitto                       # 手元で 1883 番が使われていれ�
 # DB を作る（版を上げたときも実行する。未適用の移行があると serve は終了コード 2 で止まる）
 uv run app04 db upgrade
 
-# アプリ（/health は http://127.0.0.1:8000/health）
-APP04_MQTT_PASSWORD=iotspec-dev uv run app04 serve
+# セッションの鍵（32バイト以上）。再起動のたびに変えるとログインし直しになる
+export APP04_MQTT_PASSWORD=iotspec-dev
+export APP04_SESSION_SECRET=$(openssl rand -hex 32)
+
+# 初期ユーザー（役割は viewer・operator・admin）。パスワードは端末で聞かれる。標準入力の1行目からも読む
+uv run app04 user create --role admin --name io
+
+# アプリ（画面は http://127.0.0.1:8000/、/health は認証なし）
+uv run app04 serve
 ```
+
+### 画面
+
+| パス | 内容 |
+|---|---|
+| `/` | 最新値、機器の状態、モード、直近のイベント、直近24時間の時刻ずれ（5秒ごとに更新） |
+| `/charts` | 時系列のグラフ。周期の3倍を超えて途切れた所は線を切り、故障の点は別の印にする |
+| `/control` | 出力ごとの「単発」「保持」「解除」、EMERGENCY 解除の承認（operator 以上） |
+| `/events` | イベントの履歴。UPSTREAM_LOST から UPSTREAM_RESTORED までは1回の断にまとめる |
+
+保持は作品04が動いている間だけ続きます。作品04が止まると、出力は最大60秒で機器の自律制御に戻ります。再起動しても再開しません。
+「実行を確認できませんでした」は結果を確かめられなかったという意味で、機器が動かなかったという意味ではありません。横の現在の出力で確かめてください。
+HTTPS で公開するときは `APP04_COOKIE_SECURE=true` にします。
 
 ### 参照 API（/api/v1）
 
@@ -47,6 +67,25 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/readings/lat
 | `GET /events?device=&severity=&from=&to=&cursor=&limit=` | イベントの履歴（新しい順、1ページ最大100件） |
 | `GET /openapi.json` | OpenAPI |
 
+### 操作 API（/api/v1）
+
+参照は viewer 以上、変更は operator 以上。画面のセッションで変更系を呼ぶときは `X-CSRF-Token` が要ります（Bearer では要りません）。
+
+| パス | 内容 |
+|---|---|
+| `POST /requests` | request を1件送る。本文 `{target, op, args, lease_s?}`。202 と `Location`。MQTT の切断中や gw-01 が offline のときも 202 で、状態が failed になる |
+| `GET /requests`、`GET /requests/{id}` | 要求の履歴と経過（pending → accepted → done／failed／rejected） |
+| `GET /actuators` | 出力ごとの level・owner・時刻、保持中なら hold |
+| `POST /holds` | 保持を始める。本文 `{target, actuator, level, until}`（24時間以内） |
+| `GET /holds`、`GET /holds/{id}`、`DELETE /holds/{id}` | 保持の一覧（`status=active\|ended`）・1件・解除 |
+| `POST /system/approve-normal` | EMERGENCY 解除の承認。EMERGENCY でなければ 409 |
+
+```sh
+TOKEN=$(uv run app04 token create --role operator --name 操作)
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' http://127.0.0.1:8000/api/v1/requests \
+  -d '{"target":"mcu-cpp-01","op":"set_actuator","args":{"id":"fan_main","level":300},"lease_s":20}'
+```
+
 `from`・`to` はタイムゾーン付きの ISO 8601 で、`from` 以上 `to` 未満。応答の時刻は UTC。エラーは RFC 9457（`application/problem+json`）。
 
 ### 模擬データ
@@ -65,6 +104,8 @@ uv run app04 seed-history --days 120 --seed 1   # 過去データを DB に直�
 | `APP04_SITE` | home | トピックの site |
 | `APP04_MQTT_URL` | mqtt://localhost:1883 | ブローカー。ユーザー名は app-01 固定 |
 | `APP04_MQTT_PASSWORD` | なし（必須） | 秘密。`$CREDENTIALS_DIRECTORY/APP04_MQTT_PASSWORD` からも読める |
+| `APP04_SESSION_SECRET` | なし（必須） | 秘密、32バイト以上。画面のセッションの署名。`$CREDENTIALS_DIRECTORY` からも読める |
+| `APP04_COOKIE_SECURE` | false | true ならセッションの Cookie を HTTPS だけで送る |
 | `APP04_DB_PATH` | ./var/app04.db | SQLite のファイル |
 | `APP04_TIMEZONE` | Asia/Tokyo | 表示と日付の区切り、定期処理の時刻（保存は UTC） |
 | `APP04_STATE_DIR` | ./var/state | ロック、正常停止の印、OS の boot_id |
@@ -88,15 +129,15 @@ make contract                        # 契約テスト iotspec-contract --role a
 ```
 
 `make contract` は `iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario"` を実行します。
-フェーズに応じて `--only` でチェックを絞ります（P1・P2 は共通の4チェックと `no_clock_skew_event`）。
+フェーズに応じて `--only` でチェックを絞ります（P3 までは共通の4チェック、`no_clock_skew_event`、`retransmission`・`ack_tracking`・`lease_renewal`）。
 
 ## フェーズの進み具合
 
 | フェーズ | 版 | 内容 | 状態 |
 |---|---|---|---|
 | P1 | v0.1.0 | 骨組み、MQTT の接続と取り込み（保存なし）、起動時の BOOT、/health、契約（共通4チェック・no_clock_skew_event） | 完了 |
-| P2 | v0.2.0 | 保存とデータ品質（SQLite・集約・保持・stale・参照 API・過去データの生成） | PR 中 |
-| P3 | v0.3.0 | 要求・保持・画面・認証 | 未着手 |
+| P2 | v0.2.0 | 保存とデータ品質（SQLite・集約・保持・stale・参照 API・過去データの生成） | 完了 |
+| P3 | v0.3.0 | 要求・保持・画面・認証 | PR 中 |
 | P4 | v0.4.0 | スケジュール | 未着手 |
 | P5 | v0.5.0 | 分析・レポート・通知 | 未着手 |
 | P6 | v0.9.0 | 品質ゲートと書類 | 未着手 |

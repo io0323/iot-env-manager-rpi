@@ -1,4 +1,4 @@
-"""インメモリの repository（Repository と BatchStore の Protocol を満たす。単体テスト用）。
+"""インメモリの repository（単体テスト用）。Repository・BatchStore・OperationStore を満たす。
 
 SQLite の実装と同じ振る舞いをすることは tests/db/test_repository.py で両方に同じテストを掛けて
 確かめる。
@@ -13,8 +13,10 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from envmgr.domain.access import Role
+from envmgr.domain.access import Identity
+from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
+from envmgr.domain.requests import GATEWAY_TIMEOUT, RequestStatus
 from envmgr.domain.stats import Resolution, Summary
 from envmgr.services.ports import DbOp
 from envmgr.services.records import (
@@ -24,9 +26,12 @@ from envmgr.services.records import (
     DbStatus,
     DeviceRecord,
     EventRecord,
+    HoldRecord,
     RawPoint,
     ReadingRecord,
     Record,
+    RequestRecord,
+    UserRecord,
 )
 
 
@@ -39,7 +44,10 @@ class MemoryRepository:
         self.event_rows: dict[str, EventRecord] = {}
         self.skews: list[ClockSkewRecord] = []
         self.buckets: dict[tuple[Resolution, str, str, datetime], Summary] = {}
-        self.tokens: dict[str, Role] = {}
+        self.tokens: dict[str, Identity] = {}
+        self.users: dict[str, UserRecord] = {}
+        self.requests_by_id: dict[str, RequestRecord] = {}
+        self.holds_by_id: dict[int, HoldRecord] = {}
         self.batches: list[list[Record]] = []
         """write_batch に成功した呼び出しの中身。"""
         self.failures: list[Exception] = []
@@ -161,6 +169,7 @@ class MemoryRepository:
         start: datetime | None = None,
         end: datetime | None = None,
         before: tuple[datetime, str] | None = None,
+        exclude_codes: Sequence[str] = (),
         limit: int,
     ) -> list[EventRecord]:
         rows = sorted(self.event_rows.values(), key=lambda e: (e.ts, e.msg_id), reverse=True)
@@ -171,6 +180,7 @@ class MemoryRepository:
             and (severity is None or e.severity == severity)
             and (start is None or e.ts >= start)
             and (end is None or e.ts < end)
+            and e.code not in exclude_codes
             and (before is None or (e.ts, e.msg_id) < before)
         ][:limit]
 
@@ -190,5 +200,91 @@ class MemoryRepository:
             and device_id in (None, e.device_id)
         )
 
-    async def token_role(self, token_hash: str) -> Role | None:
+    async def request(self, request_id: str) -> RequestRecord | None:
+        return self.requests_by_id.get(request_id)
+
+    async def requests(
+        self, *, before: tuple[datetime, str] | None = None, limit: int
+    ) -> list[RequestRecord]:
+        rows = sorted(
+            self.requests_by_id.values(), key=lambda r: (r.created_at, r.request_id), reverse=True
+        )
+        return [r for r in rows if before is None or (r.created_at, r.request_id) < before][:limit]
+
+    async def hold(self, hold_id: int) -> HoldRecord | None:
+        return self.holds_by_id.get(hold_id)
+
+    async def holds(
+        self,
+        *,
+        status: HoldStatus | None = None,
+        before: tuple[datetime, int] | None = None,
+        limit: int,
+    ) -> list[HoldRecord]:
+        rows = sorted(self.holds_by_id.values(), key=lambda h: (h.started_at, h.id), reverse=True)
+        return [
+            h
+            for h in rows
+            if status in (None, h.status) and (before is None or (h.started_at, h.id) < before)
+        ][:limit]
+
+    async def token(self, token_hash: str) -> Identity | None:
         return self.tokens.get(token_hash)
+
+    async def user(self, name: str) -> UserRecord | None:
+        return self.users.get(name)
+
+    # ------------------------------------------------------------ OperationStore
+
+    async def add_request(self, record: RequestRecord) -> None:
+        self._fail_if_told()
+        assert record.request_id not in self.requests_by_id
+        self.requests_by_id[record.request_id] = record
+
+    async def save_request(self, record: RequestRecord) -> None:
+        late = self.requests_by_id[record.request_id].late_status
+        self.requests_by_id[record.request_id] = replace(record, late_status=late)
+
+    async def note_late_result(self, request_id: str, status: RequestStatus) -> None:
+        row = self.requests_by_id.get(request_id)
+        if row is not None and row.status == "failed" and row.detail is not None:
+            self.requests_by_id[request_id] = replace(row, late_status=status)
+
+    async def fail_unfinished_requests(self, now: datetime) -> int:
+        rows = [r for r in self.requests_by_id.values() if r.status in ("pending", "accepted")]
+        for r in rows:
+            self.requests_by_id[r.request_id] = replace(
+                r, status="failed", reason=GATEWAY_TIMEOUT, detail="restarted", finished_at=now
+            )
+        return len(rows)
+
+    async def add_hold(
+        self,
+        *,
+        target: str,
+        actuator_id: str,
+        level: int,
+        lease_s: int,
+        started_at: datetime,
+        until: datetime,
+        created_by: str,
+    ) -> HoldRecord:
+        hold_id = len(self.holds_by_id) + 1
+        hold = HoldRecord(
+            hold_id, target, actuator_id, level, lease_s, started_at, until, created_by
+        )
+        self.holds_by_id[hold_id] = hold
+        return hold
+
+    async def end_hold(self, hold_id: int, reason: EndReason, at: datetime) -> None:
+        hold = self.holds_by_id[hold_id]
+        if hold.status == "active":
+            self.holds_by_id[hold_id] = replace(
+                hold, status="ended", end_reason=reason, ended_at=at
+            )
+
+    async def end_active_holds(self, at: datetime) -> int:
+        active = [h.id for h in self.holds_by_id.values() if h.status == "active"]
+        for hold_id in active:
+            await self.end_hold(hold_id, "restarted", at)
+        return len(active)
