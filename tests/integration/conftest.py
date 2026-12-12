@@ -11,6 +11,7 @@ from iotspec.sim.mqtt import BrokerAddress
 
 from envmgr.config import Settings, load_settings
 from envmgr.lifecycle import Container, build_container
+from tests.helpers import SESSION_SECRET
 from tests.integration.support import BROKER_URL, PASSWORD, Observer
 
 
@@ -32,6 +33,7 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, site: str, db_path
     monkeypatch.setenv("APP04_MQTT_PASSWORD", PASSWORD)
     monkeypatch.setenv("APP04_SITE", site)
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("APP04_SESSION_SECRET", SESSION_SECRET)
     return load_settings()
 
 
