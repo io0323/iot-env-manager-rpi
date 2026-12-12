@@ -185,6 +185,7 @@ class HoldManager:
         hold = replace(
             self._active.pop(hold_id).hold, status="ended", end_reason=reason, ended_at=at
         )
+        self._tracker.stop_resending(hold_id)
         self._spawn(self._store.end_hold(hold_id, reason, at))
         logger.info("保持が終わった: id=%d reason=%s", hold_id, reason)
         if reason in ("rejected", "failed"):

@@ -30,6 +30,7 @@ from envmgr.domain.requests import (
     Fail,
     FailureDetail,
     Origin,
+    Progress,
     RequestStatus,
     Send,
     Wait,
@@ -90,6 +91,11 @@ class Command:
 class _Entry:
     record: RequestRecord
     sending: bool = False
+    resend: bool = True
+
+    @property
+    def progress(self) -> Progress:
+        return replace(self.record.progress, resend=self.resend)
 
 
 class RequestTracker:
@@ -181,6 +187,15 @@ class RequestTracker:
             self._ticker.wake()
         return record
 
+    def stop_resending(self, hold_id: int) -> None:
+        """終わった保持の set_actuator を再送しない。結果は期限まで待つ（OQ-13）。
+
+        解除や新しい保持のあとに古い出力の再送が届くと、作品03がそれを新しい指令として実行しうる。
+        """
+        for entry in self._active.values():
+            if entry.record.hold_id == hold_id and entry.record.op == "set_actuator":
+                entry.resend = False
+
     def _refusal(self) -> FailureDetail | None:
         """送らずに失敗とする理由（第6章）。gw-01 が不明（state 未受信）なら送る。"""
         if not self._link.ready:
@@ -201,7 +216,7 @@ class RequestTracker:
         """時刻 now にすべき送信と期限切れを処理し、次に見るべき時刻を返す。"""
         wakes: list[datetime] = []
         for entry in list(self._active.values()):
-            action = next_action(entry.record.progress, now)
+            action = next_action(entry.progress, now)
             if isinstance(action, Send):
                 if entry.sending:  # 前の送信が終わったら起こされる
                     continue
@@ -210,7 +225,7 @@ class RequestTracker:
                     self._finish(entry, self._failed(entry.record, refusal, now))
                     continue
                 self._launch(entry, now)
-                action = next_action(entry.record.progress, now)
+                action = next_action(entry.progress, now)
             if isinstance(action, Fail):
                 self._finish(entry, self._failed(entry.record, action.detail, now))
             elif isinstance(action, Wait):

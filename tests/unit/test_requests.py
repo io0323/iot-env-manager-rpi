@@ -132,6 +132,14 @@ def rig() -> Rig:
     return Rig()
 
 
+def test_without_resending_only_the_deadline_is_left() -> None:
+    """OQ-13：再送をやめても、20秒の期限は変わらない。最初の送信は行う。"""
+    sent = Progress("pending", 1, T0, T0, resend=False)
+    assert next_action(sent, at(5)) == Wait(at(20))
+    assert next_action(sent, at(20)) == Fail("no_response")
+    assert next_action(Progress("pending", resend=False), T0) == Send()
+
+
 async def test_accepted_then_done(rig: Rig) -> None:
     request_id = await rig.submit()
     ULID.from_str(request_id)
