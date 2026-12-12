@@ -189,10 +189,16 @@ async def test_hold_and_release(operator: Browser, gateway: Gateway) -> None:
     await gateway.advance(90)
     card = text_of(await operator.get(PUMP))
     assert "保持中 80%、残り 58分30秒（2026-12-12 13:00:00 まで）" in card
+    page = await operator.get(PUMP)
+    assert buttons(page) == {"単発": False, "保持": True, "解除": True}  # OQ-14
+    assert "先に「解除」してください" in page.text
+    refused = await operator.post(f"{PUMP}/once", **ONCE)
+    assert refused.status_code == 409 and "保持中のため" in refused.text
     released = await operator.post(f"{PUMP}/release")
     assert "mcu-cpp-01 pump の解除" in text_of(released)
     await gateway.advance()
-    assert "保持中" not in (await operator.get(PUMP)).text
+    page = await operator.get(PUMP)
+    assert "保持中" not in page.text and all(buttons(page).values())
     assert [p["op"] for p in gateway.link.requests()][-1] == "release"
     # 保持していなくても、単発のリースを release で手放せる
     await operator.post(f"{PUMP}/release")

@@ -25,7 +25,7 @@ from envmgr.domain.access import allows
 from envmgr.domain.requests import TERMINAL
 from envmgr.lifecycle import Container
 from envmgr.services.approval import EMERGENCY, NotEmergencyError, approve_normal, system_mode
-from envmgr.services.holds import HoldUntilError
+from envmgr.services.holds import HoldActiveError, HoldUntilError
 from envmgr.services.outputs import Output, list_outputs
 from envmgr.services.records import RequestRecord
 from envmgr.services.registry import ActuatorOutput
@@ -48,6 +48,7 @@ ActuatorId = Annotated[str, Path(max_length=64)]
 STOP_POLLING: Final = 286
 """htmx がポーリングを止める状態コード。"""
 STOPPING_TEXT: Final = "停止中のため、新しい要求を受け付けられません"
+HOLD_ACTIVE_TEXT: Final = "保持中のため「単発」は使えません。先に「解除」してください"
 
 
 # ---------------------------------------------------------------- 共通の帯
@@ -150,6 +151,11 @@ class OutputView:
     output: Output
     blocked: str | None
     """ボタンを無効にする理由。None なら操作できる。"""
+
+    @property
+    def once_blocked(self) -> str | None:
+        """「単発」を無効にする理由。保持中の出力には送れない（OQ-14）。"""
+        return self.blocked or (None if self.output.hold is None else HOLD_ACTIVE_TEXT)
 
     @property
     def key(self) -> str:
@@ -273,11 +279,11 @@ async def _submit(
     request: Request, container: Container, user: PageUser, command: Command
 ) -> Response:
     try:
-        record = await container.tracker.submit(
-            command, origin="manual", created_by=user.identity.label
-        )
+        record = await container.holds.submit_manual(command, user.identity.label)
     except RequestInvalidError as exc:
         return _error(request, f"入力に誤りがあります：{exc}")
+    except HoldActiveError:
+        return _error(request, HOLD_ACTIVE_TEXT, 409)
     except NotAcceptingError:
         return _error(request, STOPPING_TEXT, 503)
     return _request_fragment(request, container, record)

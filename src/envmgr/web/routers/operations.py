@@ -18,7 +18,7 @@ from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.requests import FailureDetail, Origin, RequestStatus
 from envmgr.lifecycle import Container
 from envmgr.services.approval import NotEmergencyError, approve_normal
-from envmgr.services.holds import HoldUntilError
+from envmgr.services.holds import HoldActiveError, HoldUntilError
 from envmgr.services.outputs import list_outputs
 from envmgr.services.records import HoldRecord, RequestRecord
 from envmgr.services.requests import Command, NotAcceptingError, RequestInvalidError
@@ -212,15 +212,22 @@ def _accepted(response: Response, record: RequestRecord) -> AcceptedOut:
 async def create_request(
     body: RequestIn, container: ContainerDep, identity: Operator, response: Response
 ) -> AcceptedOut:
-    """手動操作の要求。gw-01 が offline でも MQTT の切断中でも 202 を返し、状態は failed になる。"""
+    """手動操作の要求。gw-01 が offline でも MQTT の切断中でも 202 を返し、状態は failed になる。
+
+    保持中の出力への set_actuator・release は 409（hold-active）。
+    """
     try:
-        record = await container.tracker.submit(
-            Command(body.target, body.op, body.args, body.lease_s),
-            origin="manual",
-            created_by=identity.label,
+        record = await container.holds.submit_manual(
+            Command(body.target, body.op, body.args, body.lease_s), identity.label
         )
     except RequestInvalidError as exc:
         raise _invalid(exc) from exc
+    except HoldActiveError as exc:
+        raise ProblemError(
+            409,
+            f"この出力は保持中。先に DELETE {API_PREFIX}/holds/{exc.hold.id} で解除する",
+            slug="hold-active",
+        ) from exc
     except NotAcceptingError as exc:
         raise _stopping() from exc
     return _accepted(response, record)

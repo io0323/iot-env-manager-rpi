@@ -200,6 +200,29 @@ async def test_hold_start_list_release(http: httpx.AsyncClient, gateway: Gateway
     problem(await http.get("/api/v1/holds/99"), 404, "not-found")
 
 
+async def test_held_output_refuses_manual_requests(
+    http: httpx.AsyncClient, gateway: Gateway
+) -> None:
+    """OQ-14：保持中の出力への set_actuator・release は 409。ほかの出力・操作は送れる。"""
+    assert (await http.post("/api/v1/holds", json=HOLD)).status_code == 201
+    pump: dict[str, Any] = {**FAN, "args": {"id": "pump", "level": 10}}
+    release: dict[str, Any] = {"target": "mcu-cpp-01", "op": "release", "args": {"id": "pump"}}
+    for body in (pump, release):
+        refused = problem(await http.post("/api/v1/requests", json=body), 409, "hold-active")
+        assert "DELETE /api/v1/holds/1" in refused["detail"]
+    bad = {**pump, "args": {"id": "pump", "level": 1001}}
+    problem(await http.post("/api/v1/requests", json=bad), 422, "validation-error")
+    mode = {"target": "mcu-cpp-01", "op": "set_mode", "args": {"mode": "auto"}}
+    others: list[dict[str, Any]] = [FAN, {**pump, "target": "mcu-c-01"}, mode]
+    for body in others:
+        assert (await http.post("/api/v1/requests", json=body)).status_code == 202
+    again = await http.post("/api/v1/holds", json={**HOLD, "level": 900})  # 新しい保持は置き換え
+    assert again.status_code == 201
+    assert (await http.get("/api/v1/holds/1")).json()["end_reason"] == "superseded"
+    await http.delete("/api/v1/holds/2")
+    assert (await http.post("/api/v1/requests", json=pump)).status_code == 202
+
+
 async def test_hold_that_cannot_start(http: httpx.AsyncClient, link: FakeLink) -> None:
     link.connected = False
     body = (await http.post("/api/v1/holds", json=HOLD)).json()
