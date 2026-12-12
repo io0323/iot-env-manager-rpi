@@ -23,8 +23,10 @@ _SLUGS: Final[Mapping[int, str]] = {
     403: "forbidden",
     404: "not-found",
     405: "method-not-allowed",
+    409: "conflict",
     422: "validation-error",
     500: "internal-error",
+    503: "service-unavailable",
 }
 
 

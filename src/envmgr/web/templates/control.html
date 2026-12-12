@@ -1,0 +1,42 @@
+{% extends "layout.html" %}
+{% block title %}操作{% endblock %}
+{% block main %}
+<h1>操作</h1>
+<div id="control-status" hx-get="/partials/control" hx-trigger="every 5s">
+  {% include "partials/control.html" %}
+</div>
+<div id="approval-result" aria-live="polite"></div>
+
+<h2>出力</h2>
+<p class="sub">保持している間に作品04が止まると、最大60秒で戻ります。</p>
+<div class="cards wide">
+  {% for view in outputs %}
+  {% set o = view.output %}
+  {% set low = ((o.spec.min if o.spec else 0) / 10) | round(1) %}
+  {% set high = ((o.spec.max if o.spec else 1000) / 10) | round(1) %}
+  <article class="card">
+    <h3>{{ o.actuator_id }} <small>{{ o.device_id }}</small></h3>
+    {# 入力欄は更新の対象に入れない（入力の途中で消えないように）。ボタンは5秒ごとの部分の中にある #}
+    <form id="form-{{ view.key }}" class="inputs">
+      <label>出力（%） <input type="number" name="percent" min="{{ low }}" max="{{ high }}" step="0.1" value="{{ high }}" required></label>
+      <label>単発の秒数 <input type="number" name="seconds" min="1" max="600" value="20" required></label>
+      <label>保持時間
+        <select name="duration">
+          {% for minutes in presets %}
+          <option value="{{ minutes }}">{{ "1時間" if minutes == 60 else "%d分" % minutes }}</option>
+          {% endfor %}
+          <option value="until">指定時刻まで</option>
+        </select>
+      </label>
+      <label>指定時刻（{{ max_hours }}時間以内） <input type="datetime-local" name="until"></label>
+    </form>
+    <div hx-get="{{ view.path }}" hx-trigger="every 5s">
+      {% include "partials/output.html" %}
+    </div>
+    <div id="result-{{ view.key }}" aria-live="polite"></div>
+  </article>
+  {% else %}
+  <p>まだ出力を持つ機器の state を受けていません</p>
+  {% endfor %}
+</div>
+{% endblock %}

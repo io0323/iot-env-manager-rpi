@@ -1,0 +1,43 @@
+{% extends "layout.html" %}
+{% block title %}グラフ{% endblock %}
+{% block head %}
+<script src="/static/vendor/plotly.min.js" defer></script>
+<script src="/static/charts.js" defer></script>
+{% endblock %}
+{% block main %}
+<h1>グラフ</h1>
+<form id="chart-form" data-max-series="{{ max_series }}">
+  <div class="row">
+    <label>期間
+      <select name="range">
+        {% for key, (label, _) in ranges.items() %}
+        <option value="{{ key }}"{% if key == "24h" %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+        <option value="custom">期間を指定</option>
+      </select>
+    </label>
+    <label data-custom hidden>始まり <input type="datetime-local" name="from"></label>
+    <label data-custom hidden>終わり <input type="datetime-local" name="to"></label>
+    <button type="submit">表示</button>
+  </div>
+  <fieldset>
+    <legend>チャネル（{{ max_series }}つまで）</legend>
+    <div class="checks">
+      {% for s in series %}
+      <label><input type="checkbox" name="series" value="{{ s.id }}"{% if loop.first %} checked{% endif %}> {{ s.id }}（{{ s.unit }}）</label>
+      {% else %}
+      <p>まだ計測値を受けていません</p>
+      {% endfor %}
+    </div>
+  </fieldset>
+</form>
+<p id="chart-message" class="notice" role="status" hidden></p>
+<div id="chart"></div>
+<div class="scroll">
+  <table id="chart-summary" hidden>
+    <caption>期間の統計（センサー故障の値を除く）</caption>
+    <thead><tr><th>チャネル</th><th>平均</th><th>最小</th><th>最大</th><th>件数</th><th>故障</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,10 @@
+{% set r = request_ %}
+<div class="notice {{ {'done': 'good', 'rejected': 'warn', 'failed': 'warn'}.get(r.status, '') }}"
+  {%- if not finished %} hx-get="/partials/requests/{{ r.request_id }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <p><strong>{{ texts.result_text(r) }}</strong></p>
+  <p class="sub">{{ texts.describe_operation(r) }}</p>
+  {% if r.status == "failed" and r.op != "set_mode" %}
+  <p class="sub">現在の{% include "partials/current.html" %}</p>
+  {% endif %}
+  {% if texts.late_text(r) %}<p class="sub">{{ texts.late_text(r) }}</p>{% endif %}
+</div>

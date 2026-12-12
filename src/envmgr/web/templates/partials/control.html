@@ -1,0 +1,31 @@
+{% include "partials/banner.html" %}
+<p>システムのモード：<strong class="mode{% if emergency %} bad{% endif %}">{{ mode or "不明" }}</strong></p>
+{% if emergency %}
+<div class="notice bad">
+  <p>EMERGENCY の解除には、条件の回復と承認が要ります。</p>
+  <button type="button" hx-post="/partials/approve-normal" hx-target="#approval-result"
+    hx-confirm="EMERGENCY の解除を承認します。現場の安全を確かめましたか？"
+    {%- if approval_blocked %} disabled title="{{ approval_blocked }}"{% endif %}>解除を承認</button>
+  {% if approval_blocked %}<p class="sub">{{ approval_blocked }}</p>{% endif %}
+</div>
+{% endif %}
+<details>
+  <summary>直近の要求</summary>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>時刻</th><th>操作</th><th>状態</th><th>結果</th></tr></thead>
+      <tbody>
+        {% for r in requests %}
+        <tr>
+          <td class="time">{{ local(r.created_at) }}</td>
+          <td>{{ texts.describe_operation(r) }}{% if r.origin == "hold" %} <small>保持</small>{% endif %}</td>
+          <td><span class="mark {{ r.status }}">{{ texts.REQUEST_STATUS[r.status] }}</span></td>
+          <td>{{ texts.result_text(r) }}{% if texts.late_text(r) %}<br><small>{{ texts.late_text(r) }}</small>{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4">要求はまだありません</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>

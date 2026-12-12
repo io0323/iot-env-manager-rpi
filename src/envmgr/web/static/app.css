@@ -1,0 +1,64 @@
+/* 画面の共通スタイル。幅360px で崩れないよう、カードは1列まで折り返し、表は自分の枠の中で横に動かす。 */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f5f5; --surface: #ffffff; --line: #d8d8d8; --text: #191919; --sub: #5f5f5f;
+  --accent: #1b64be; --good: #006c10; --warn: #8a5a00; --bad: #b02526;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --fault: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101010; --surface: #191919; --line: #3a3a3a; --text: #efefef; --sub: #a5a5a5;
+    --accent: #6aabf1; --good: #4fd062; --warn: #fbb315; --bad: #ff8a8b;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 1200px; margin: 0 auto; padding: 12px; }
+h1 { font-size: 1.4rem; margin: 8px 0; }
+h2 { font-size: 1.1rem; margin: 20px 0 8px; }
+h3 { font-size: 1rem; margin: 0 0 4px; overflow-wrap: anywhere; }
+p { margin: 4px 0; }
+small, .sub { color: var(--sub); font-size: .85rem; font-weight: normal; }
+header.site { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 8px 12px;
+  background: var(--surface); border-bottom: 1px solid var(--line); }
+nav, .account, .row, .buttons, .checks, .marks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+nav a { padding: 6px 4px; color: var(--accent); }
+nav a[aria-current] { color: var(--text); font-weight: bold; text-decoration: none; }
+.cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+.cards.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+.card.dim .value { color: var(--sub); }
+.value { font-size: 1.7rem; font-variant-numeric: tabular-nums; }
+.mark { display: inline-block; padding: 0 8px; border: 1px solid currentColor; border-radius: 10px; font-size: .85rem; white-space: nowrap; }
+.mark.online, .mark.done { color: var(--good); }
+.mark.warning, .mark.unknown, .mark.failed, .mark.rejected { color: var(--warn); }
+.mark.critical, .mark.offline { color: var(--bad); }
+.mode.bad { color: var(--bad); }
+.notice { padding: 8px 12px; border: 1px solid var(--line); border-left-width: 5px; border-radius: 4px; background: var(--surface); overflow-wrap: anywhere; }
+.notice.good { border-left-color: var(--good); }
+.notice.warn { border-left-color: var(--warn); }
+.notice.bad { border-color: var(--bad); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; background: var(--surface); font-size: .9rem; }
+caption { text-align: left; color: var(--sub); }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+code { font-size: .85rem; overflow-wrap: anywhere; }
+label { display: inline-flex; flex-direction: column; gap: 2px; font-size: .9rem; min-width: 0; }
+.checks label { flex-direction: row; align-items: center; overflow-wrap: anywhere; }
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; min-width: 0; }
+input, select, button { font: inherit; max-width: 100%; }
+input:not([type=checkbox]), select { padding: 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text); }
+button { min-height: 40px; padding: 6px 16px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); color: var(--accent); cursor: pointer; }
+button:disabled { border-color: var(--line); color: var(--sub); cursor: not-allowed; }
+button.quiet { min-height: 0; border-color: var(--line); color: var(--text); }
+.inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 8px 0; align-items: end; }
+.inputs input, .inputs select { width: 100%; }
+.login { max-width: 360px; }
+.login form { display: grid; gap: 12px; }
+#chart { margin-top: 12px; background: var(--surface); }

@@ -1,0 +1,1 @@
+{% if current %}出力 {{ "%g" | format(current.level / 10) }}%（level {{ current.level }}）、owner {{ current.owner or "不明" }}、{{ local(current.ts) }}{% else %}出力の telemetry をまだ受けていません{% endif %}
