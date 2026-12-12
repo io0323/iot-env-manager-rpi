@@ -164,3 +164,71 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_mqtt_storage.py::test_skewed_telemetry_is_recorded_but_not_published | ts を10分ずらした telemetry：件数2・記録1行、/devices と /health に出る。MQTT に CLOCK_SKEW が出ない | 詳細 第4章、共通 v0.2.8 #65 |
 
 契約（`make contract`）は P1 と同じ5チェック。
+
+## P3（v0.3.0）
+
+### 単体（tests/unit）
+
+RequestTracker・HoldManager は VirtualClock と偽の MqttLink（`tests/helpers.py` の FakeLink）で、`tick(now)` を直接呼んで確かめる。
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_requests.py::test_unanswered_request_is_resent_at_5_10_15_and_fails_at_20・test_next_action | `next_action`：応答なしで 5・10・15秒に再送、20秒で failed。受理から60秒で failed。応答を受けたら再送しない | 詳細 第6章、共通 第4章 |
+| test_requests.py::test_accepted_then_done・test_first_reply_can_be_final | accepted → done。最初の応答が done・failed・rejected でも終端 | 詳細 第6章、FR-06 |
+| test_requests.py::test_resend_keeps_the_id_and_payload | 再送は同じ request_id・同じ payload、エンベロープは新しい | 共通 第4章 |
+| test_requests.py::test_no_final_result_fails_60s_after_acceptance・test_late_result_is_kept_apart | 受理のあと60秒で failed。後から届いた結果は late_status に残し、status は変えない | 詳細 第6章 |
+| test_requests.py::test_not_sent_when_disconnected_or_gateway_offline・test_target_state_is_left_to_the_gateway | MQTT 切断・gw-01 offline は送らずに failed。gw-01 が不明・対象が offline なら送る | 詳細 第6章 |
+| test_requests.py::test_disconnect_before_the_first_send・test_failed_send_is_retried・test_deadline_counts_from_the_actual_send | 送信の失敗と待ち。期限は実際に送った時刻から数える | 詳細 第6章 |
+| test_requests.py::test_invalid_payload_is_not_stored_or_sent・test_restart_fails_what_was_left・test_running_tracker_wakes_up_by_itself | Schema に通らない要求は残さず送らない。再起動で restarted。常駐タスクが自分で起きる | 詳細 第6章 |
+| test_holds.py::test_rules・test_renews_every_20s_from_the_start_with_new_ids・test_does_not_wait_for_the_previous_reply | 更新は t0+k×20秒からずれず、毎回新しい request_id。前の応答を待たない | 詳細 第6章、D1、共通 #59 |
+| test_holds.py::test_bad_renewal_ends_the_hold・test_release_sends_one_release・test_new_hold_supersedes_only_the_same_output・test_restart_does_not_resume | 終了の表（rejected・failed・released・superseded・restarted）と release の有無 | 詳細 第6章 |
+| test_holds.py::test_cannot_send_at_the_start・test_bad_input_changes_nothing・test_contract_lease | 始められない保持、入力の誤り、契約用の9秒／3秒 | 詳細 第6章・第11章 |
+| test_login.py::test_five_failures_lock_the_name_for_15_minutes・test_success_resets_the_count・test_tracked_names_are_bounded | 同じ名前で5回失敗したら15分拒否 | 詳細 第8章 |
+| test_login.py::test_line_is_cut_beyond_three_periods・test_fault_points_are_taken_out_of_the_line | グラフの線の切れ目と故障の点 | 詳細 第8章、FR-04 |
+| test_static.py | 同梱した htmx・Plotly が README の SHA-256 と一致する。画面は同梱のファイルだけを読む（CDN なし） | 詳細 第8章 |
+| test_cli.py::test_user_create | パスワードは標準入力から。DB には Argon2id のハッシュだけ | 詳細 第8章、NFR-07 |
+| test_config.py::test_session_secret_is_required_and_counted_in_bytes | `APP04_SESSION_SECRET` は必須、32バイト以上 | 詳細 第10章 |
+| test_lifecycle.py::test_restart_ends_holds_and_requests | 残った保持と要求は次の起動で restarted。更新は送らない | 詳細 第3章・第6章、D1 |
+| test_lifecycle.py::test_contract_scenario_table | 契約シナリオの表。P4 のスケジュールの行だけを飛ばす | 詳細 第11章 |
+
+### DB（tests/db）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_migrate.py | 移行 0002 を含む適用と取り消し、モデルとの一致 | 詳細 第5章 |
+| test_repository.py の要求・保持（SQLite とインメモリの両方に同じテスト） | 要求の保存と経過、ページ、late_status は自分で failed にした要求だけ、再起動で終えるもの、保持は一度だけ終わる、event のコードの除外 | 詳細 第5章・第6章 |
+| test_repository.py::test_user | 名前は重ねられない。大文字と小文字は別 | 詳細 第8章 |
+| test_maintenance.py::test_retention_boundaries | requests・holds の保持期間 | 詳細 第5章 |
+
+### API と画面（tests/api）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_operations_api.py::test_request_lifecycle・test_late_result・test_request_is_202_even_if_it_cannot_be_sent | 202・Location・経過。送れないときも 202 で状態は failed | 詳細 第8章、FR-06 |
+| test_operations_api.py::test_request_validation・test_hold_validation・test_lists_are_paged | Schema に通らない入力は 422 で、残さず送らない。カーソル | 詳細 第8章 |
+| test_operations_api.py::test_hold_start_list_release・test_hold_that_cannot_start | 保持の開始・一覧・/actuators・解除 | 詳細 第6章・第8章、D1 |
+| test_operations_api.py::test_approve_normal_only_in_emergency | EMERGENCY のときだけ受け付け、gw-01 に set_mode NORMAL を送る | 詳細 第6章、D8、共通 #46 |
+| test_operations_api.py::test_stopping_refuses_changes | 停止中は 503 | 詳細 第3章「停止の順序」1 |
+| test_operations_api.py::test_authentication_is_required・test_changes_need_operator・test_viewer_can_read | 401・403、参照は viewer 以上 | 詳細 第8章 |
+| test_auth.py::test_login_sets_a_signed_cookie・test_secure_cookie・test_session_ends_after_12_hours・test_logout | Cookie の属性、改ざんの拒否、12時間、ログアウト | 詳細 第8章 |
+| test_auth.py::test_wrong_credentials・test_five_failures_lock_for_15_minutes・test_next_stays_on_this_site | ログインの失敗と15分の拒否。ログイン後の行き先はこのサイトだけ | 詳細 第8章 |
+| test_auth.py::test_csrf_*・test_bearer_needs_no_csrf・test_role_is_read_on_every_request | セッションの変更系は CSRF のトークンがなければ 403、Bearer は対象外。役割は毎回読む | 詳細 第8章 |
+| test_pages.py::test_pages_need_login・test_partials_send_the_whole_page_to_login・test_static_files_are_bundled | ログインが要る。部分の更新ではページごとログインへ | 詳細 第8章 |
+| test_pages.py::test_dashboard・test_dashboard_marks_disconnection_and_unknown・test_mode_follows_system_mode_changed | 更新停止・センサー故障・状態不明の印、切断中の帯、24時間以内の時刻ずれ（gw-01 を含む）、モード | 詳細 第8章、FR-03、OQ-1 |
+| test_pages.py::test_once_is_polled_until_the_end・test_rejected_shows_the_reason・test_failed_is_unconfirmed_and_shows_the_output | 経過は終端で HTTP 286。結果の文言。failed は「実行を確認できませんでした」と現在の出力 | 詳細 第6章・第8章、共通 #62 |
+| test_pages.py::test_hold_and_release・test_hold_until_a_local_time・test_form_errors_are_shown_in_place | 残り時間、解除、指定時刻（Asia/Tokyo）、入力の誤り | 詳細 第6章 |
+| test_pages.py::test_buttons_are_disabled_when_it_cannot_work・test_viewer_cannot_operate・test_stopping_is_explained | offline・不明・切断・権限なし・停止中 | 詳細 第8章 |
+| test_pages.py::test_approval | 承認ボタンは EMERGENCY のときだけ。「解除しました」「条件が回復していません」 | 詳細 第6章、D8 |
+| test_pages.py::test_events_group_outages・test_events_are_paged | UPSTREAM_LOST から RESTORED までを1回の断にまとめる。CLOCK_SKEW の detail は生の JSON | 詳細 第8章、共通 #54、OQ-4 |
+| test_pages.py::test_chart_data・test_chart_resolution_and_range | 粒度、線の切れ目、故障の点、期間の指定 | 詳細 第8章、FR-04 |
+
+### MQTT 結合（tests/integration、`-m mqtt`）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_mqtt_requests.py::test_request_is_accepted_then_done | gw-01 簡易版を相手に accepted → done、rejected（unsafe）。cmd は出さない | 詳細 第11章、共通 第4章 |
+| test_mqtt_requests.py::test_hold_renews_with_new_request_ids | lease_s/3 ごとに新しい request_id の更新が出て、解除で release が出る | 詳細 第6章、共通 #59 |
+
+### 契約（`make contract`）
+
+P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を加えた8チェック。`schedule_request_id` は P4 で加える。
