@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from envmgr.adapters.db.operations import SqliteOperations, insert_user
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore, insert_token
 from envmgr.adapters.db.time import from_ms, to_ms
-from envmgr.domain.access import hash_token
+from envmgr.domain.access import Identity, hash_token
 from envmgr.domain.outages import Outage
-from envmgr.services.ports import BatchStore, Repository
-from tests.helpers import T0
+from envmgr.services.ports import BatchStore, OperationStore, Repository
+from envmgr.services.records import HoldRecord, UserRecord
+from envmgr.services.writer import DbWriter
+from tests.helpers import T0, virtual_clock
 from tests.memory import MemoryRepository
 from tests.records import (
     CPP,
@@ -26,6 +31,7 @@ from tests.records import (
     make_device,
     make_event,
     make_reading,
+    make_request,
     make_skew,
 )
 
@@ -167,9 +173,9 @@ async def test_token_is_stored_as_a_hash(
     store: SqliteStore, repository: SqliteRepository, read_engine: AsyncEngine
 ) -> None:
     hashed = hash_token("app04_plain")
-    await store.transaction(lambda conn: insert_token(conn, "ci", "operator", hashed, T0))
-    assert await repository.token_role(hashed) == "operator"
-    assert await repository.token_role(hash_token("other")) is None
+    await store.transaction(lambda conn: insert_token(conn, "手元", "operator", hashed, T0))
+    assert await repository.token(hashed) == Identity("token", "手元", "operator")
+    assert await repository.token(hash_token("other")) is None
     async with read_engine.connect() as conn:
         (row,) = (await conn.execute(text("SELECT * FROM api_tokens"))).mappings().all()
     assert "app04_plain" not in str(dict(row))
@@ -185,3 +191,135 @@ async def test_failed_batch_leaves_nothing(
         await store.write_batch([make_reading(), broken])
     assert await repository.raw_points(CPP, "temp_air", T0, at(1)) == []
     assert await repository.latest_readings() == []
+
+
+# ---------------------------------------------------------------- 要求・保持・ユーザー
+
+
+@dataclass
+class Operations:
+    write: OperationStore
+    read: Repository
+
+
+@pytest.fixture(params=["sqlite", "memory"])
+async def ops(
+    request: pytest.FixtureRequest, store: SqliteStore, repository: SqliteRepository
+) -> AsyncIterator[Operations]:
+    if request.param == "memory":
+        memory = MemoryRepository()
+        yield Operations(memory, memory)
+        return
+    writer = DbWriter(store, virtual_clock())
+    writer.start()
+    yield Operations(SqliteOperations(writer), repository)
+    await writer.stop()
+
+
+async def test_request_round_trip_and_progress(ops: Operations) -> None:
+    record = make_request(hold_id=None, schedule_id=3, planned_at=at(-1))
+    await ops.write.add_request(record)
+    assert await ops.read.request("r1") == record
+    assert await ops.read.request("none") is None
+    done = replace(
+        record,
+        status="done",
+        cmd_id="c1",
+        attempts=2,
+        first_sent_at=at(1),
+        last_sent_at=at(3),
+        accepted_at=at(4),
+        finished_at=at(5),
+    )
+    await ops.write.save_request(done)
+    assert await ops.read.request("r1") == done
+
+
+async def test_requests_are_paged_newest_first(ops: Operations) -> None:
+    for request_id, seconds in (("a", 0), ("b", 1), ("c", 1), ("d", 2)):
+        await ops.write.add_request(make_request(at(seconds), request_id))
+    first = await ops.read.requests(limit=2)
+    assert [r.request_id for r in first] == ["d", "c"]
+    rest = await ops.read.requests(before=(at(1), "c"), limit=10)
+    assert [r.request_id for r in rest] == ["b", "a"]
+
+
+async def test_late_result_is_kept_only_for_our_own_failures(ops: Operations) -> None:
+    """後から届いた結果は、作品04が応答なしで failed にした要求にだけ書き足す。"""
+    ours = make_request(request_id="ours", status="failed", detail="no_response")
+    theirs = make_request(request_id="theirs", status="failed", reason="target_offline")
+    for record in (ours, theirs, make_request(request_id="done", status="done")):
+        await ops.write.add_request(record)
+        await ops.write.note_late_result(record.request_id, "done")
+    await ops.write.note_late_result("none", "done")
+    await ops.write.save_request(ours)  # 経過を書き直しても late_status は残る
+    late = {r.request_id: r.late_status for r in await ops.read.requests(limit=10)}
+    assert late == {"ours": "done", "theirs": None, "done": None}
+
+
+async def test_restart_ends_what_was_unfinished(ops: Operations) -> None:
+    finished = make_request(request_id="x", status="done", finished_at=at(1))
+    for record in (
+        make_request(request_id="p"),
+        make_request(request_id="a", status="accepted"),
+        finished,
+    ):
+        await ops.write.add_request(record)
+    first = await _add_hold(ops, 0)
+    second = await _add_hold(ops, 1)
+    await ops.write.end_hold(first.id, "released", at(2))
+    assert await ops.write.fail_unfinished_requests(at(9)) == 2
+    assert await ops.write.end_active_holds(at(9)) == 1
+
+    for request_id in ("p", "a"):
+        row = await ops.read.request(request_id)
+        assert row is not None
+        assert (row.status, row.reason, row.detail, row.finished_at) == (
+            "failed",
+            "gateway_timeout",
+            "restarted",
+            at(9),
+        )
+    assert await ops.read.request("x") == finished
+    ended = replace(second, status="ended", end_reason="restarted", ended_at=at(9))
+    assert await ops.read.hold(second.id) == ended
+
+
+async def _add_hold(ops: Operations, seconds: float) -> HoldRecord:
+    return await ops.write.add_hold(
+        target=CPP,
+        actuator_id="pump",
+        level=500,
+        lease_s=60,
+        started_at=at(seconds),
+        until=at(900),
+        created_by="user:io",
+    )
+
+
+async def test_holds_end_once_and_are_paged(ops: Operations) -> None:
+    holds = [await _add_hold(ops, s) for s in (0, 1, 1)]
+    assert await ops.read.hold(holds[0].id) == holds[0]
+    assert await ops.read.hold(99) is None
+    await ops.write.end_hold(holds[1].id, "expired", at(5))
+    await ops.write.end_hold(holds[1].id, "released", at(6))  # 2回目は変えない
+    (ended,) = await ops.read.holds(status="ended", limit=10)
+    assert (ended.end_reason, ended.ended_at) == ("expired", at(5))
+    assert await ops.read.holds(status="active", limit=10) == [holds[2], holds[0]]
+    assert await ops.read.holds(before=(at(1), holds[2].id), limit=10) == [ended, holds[0]]
+    assert len(await ops.read.holds(limit=1)) == 1
+
+
+async def test_user(store: SqliteStore, repository: SqliteRepository) -> None:
+    await store.transaction(lambda c: insert_user(c, "io", "admin", "hash", T0))
+    assert await repository.user("io") == UserRecord("io", "admin", "hash")
+    assert await repository.user("IO") is None
+    with pytest.raises(IntegrityError):
+        await store.transaction(lambda c: insert_user(c, "io", "viewer", "hash", T0))
+
+
+async def test_events_can_leave_out_codes(db: Pair) -> None:
+    rows = [make_event(at(i), f"e{i}", code=c) for i, c in enumerate(("BOOT", "A", "B"))]
+    await db.store.write_batch(rows)
+    found = await db.repository.events(exclude_codes=("A", "B"), limit=2)
+    assert [e.code for e in found] == ["BOOT"]

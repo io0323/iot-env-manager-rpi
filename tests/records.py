@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from envmgr.adapters.db.time import to_ms
 from envmgr.services.records import (
     ActuatorRecord,
     ClockSkewRecord,
     DeviceRecord,
     EventRecord,
     ReadingRecord,
+    RequestRecord,
 )
 from tests.helpers import T0
 
@@ -87,3 +90,33 @@ def make_skew(detected_at: datetime = T0, device_id: str = CPP) -> ClockSkewReco
         skew_ms=-600_000,
         detected_at=detected_at,
     )
+
+
+def make_request(
+    created_at: datetime = T0, request_id: str = "r1", **changes: Any
+) -> RequestRecord:
+    record = RequestRecord(
+        request_id=request_id,
+        origin="manual",
+        kind="manual",
+        target=CPP,
+        op="set_actuator",
+        args={"id": "fan_main", "level": 300},
+        lease_s=20,
+        created_at=created_at,
+        created_by="user:io",
+    )
+    return replace(record, **changes)
+
+
+def make_hold(started_at: datetime = T0) -> dict[str, Any]:
+    """holds に入れる値（OperationStore.add_hold の引数を DB の形にしたもの）。"""
+    return {
+        "target": CPP,
+        "actuator_id": "pump",
+        "level": 500,
+        "lease_s": 60,
+        "started_at": to_ms(started_at),
+        "until": to_ms(started_at + timedelta(minutes=15)),
+        "created_by": "user:io",
+    }

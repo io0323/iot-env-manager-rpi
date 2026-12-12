@@ -34,6 +34,9 @@ TABLES = {
     "events",
     "clock_skew_findings",
     "api_tokens",
+    "requests",
+    "holds",
+    "users",
 }
 
 
@@ -42,7 +45,7 @@ def tables(path: Path) -> set[str]:
         return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
-def test_upgrade_creates_the_phase_2_tables(tmp_path: Path) -> None:
+def test_upgrade_creates_every_table(tmp_path: Path) -> None:
     path = tmp_path / "var" / "app04.db"  # 親ディレクトリも作る
     assert upgrade(path) == head_revision() == check_migrated(path)
     assert tables(path) == TABLES | {"alembic_version"}

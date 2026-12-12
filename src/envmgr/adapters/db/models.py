@@ -1,7 +1,7 @@
-"""SQLAlchemy のモデル（詳細設計 第5章「テーブル」のうち P2 で使うもの）。
+"""SQLAlchemy のモデル（詳細設計 第5章「テーブル」のうち P3 までに使うもの）。
 
 時刻の列はすべて UTC の Unix ミリ秒（INTEGER）。変換は adapters/db/time.py で行う。
-requests・holds・schedules ほかは後のフェーズの移行で足す。
+schedules ほかは後のフェーズの移行で足す。
 """
 
 from __future__ import annotations
@@ -17,11 +17,14 @@ __all__ = [
     "ClockSkewFinding",
     "Device",
     "Event",
+    "Hold",
     "LatestActuator",
     "LatestReading",
     "Reading1h",
     "Reading1m",
     "ReadingRaw",
+    "Request",
+    "User",
 ]
 
 # 主キーの順に並べて持ち、索引を二重に持たない（時系列は機器・チャネルごとに読む）
@@ -157,4 +160,81 @@ class ApiToken(Base):
     role: Mapped[str]
     token_hash: Mapped[str] = mapped_column(unique=True)
     """SHA-256（16進）。平文は持たない。"""
+    created_at: Mapped[int]
+
+
+class Request(Base):
+    """要求（第6章）。作った時刻・detail（failed の内訳）は、設計書の「主な列」に足したもの。"""
+
+    __tablename__ = "requests"
+    __table_args__ = (
+        CheckConstraint(
+            "origin IN ('manual', 'hold', 'schedule', 'approval')", name="ck_requests_origin"
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'accepted', 'done', 'failed', 'rejected')",
+            name="ck_requests_status",
+        ),
+        Index("ix_requests_created_at", "created_at", "request_id"),
+        Index("ix_requests_hold_id", "hold_id"),
+    )
+
+    request_id: Mapped[str] = mapped_column(primary_key=True)
+    origin: Mapped[str]
+    kind: Mapped[str]
+    target: Mapped[str]
+    op: Mapped[str]
+    args: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    lease_s: Mapped[int | None]
+    schedule_id: Mapped[int | None]
+    planned_at: Mapped[int | None]
+    hold_id: Mapped[int | None]
+    status: Mapped[str]
+    reason: Mapped[str | None]
+    detail: Mapped[str | None]
+    """作品04が自分で failed にしたときの内訳（domain/requests.py の FailureDetail）。"""
+    cmd_id: Mapped[str | None]
+    attempts: Mapped[int]
+    created_at: Mapped[int]
+    first_sent_at: Mapped[int | None]
+    last_sent_at: Mapped[int | None]
+    accepted_at: Mapped[int | None]
+    finished_at: Mapped[int | None]
+    late_status: Mapped[str | None]
+    created_by: Mapped[str]
+
+
+class Hold(Base):
+    """保持（第6章）。終わった時刻は、設計書の「主な列」に足したもの。"""
+
+    __tablename__ = "holds"
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'ended')", name="ck_holds_status"),
+        Index("ix_holds_started_at", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target: Mapped[str]
+    actuator_id: Mapped[str]
+    level: Mapped[int]
+    lease_s: Mapped[int]
+    started_at: Mapped[int]
+    until: Mapped[int]
+    status: Mapped[str]
+    end_reason: Mapped[str | None]
+    ended_at: Mapped[int | None]
+    created_by: Mapped[str]
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("role IN ('viewer', 'operator', 'admin')", name="ck_users_role"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    role: Mapped[str]
+    password_hash: Mapped[str]
+    """Argon2id。平文は持たない。"""
     created_at: Mapped[int]
