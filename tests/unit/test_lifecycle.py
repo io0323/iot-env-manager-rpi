@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from iotspec.ids import schedule_request_id
 from iotspec.profile import PROFILE_DIR, load_profile
 from iotspec.schema import validate
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -22,7 +23,7 @@ from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.mqtt.link import MqttLink, NotConnectedError
 from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import Settings, load_settings
-from envmgr.contract_scenario import IMPLEMENTED_PHASE, STEPS, run_contract_scenario
+from envmgr.contract_scenario import STEPS, run_contract_scenario
 from envmgr.domain.boot import BootDecision
 from envmgr.lifecycle import build_container, package_version, state_payload_factory
 from tests.helpers import (
@@ -35,8 +36,9 @@ from tests.helpers import (
     state_payload,
     topic,
     virtual_clock,
+    wait_until_async,
 )
-from tests.records import make_request
+from tests.records import at, make_request, pulse, window
 
 
 @pytest.fixture
@@ -260,6 +262,67 @@ async def test_restart_ends_holds_and_requests(settings: Settings) -> None:
         await again.stop()
 
 
+async def test_window_continues_over_a_restart(settings: Settings) -> None:
+    """実物の DB で、再起動のあと次の送り直しの時刻から続ける（第7章）。"""
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    record = await container.schedules.create(window())
+    for _ in range(2):
+        clock.advance(60 if clock.now() == T0 else 20)
+        await container.schedules.tick(clock.now())
+    await container.stop()
+
+    clock.advance(25)  # 105秒。100秒の分は送らない
+    again = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await again.start()
+    try:
+        assert again.schedules.running_until(record.id) == at(180)
+        for _ in range(5):
+            await again.schedules.tick(clock.now())
+            clock.advance(15)
+        await again.schedules.settle()
+        found = await again.repository.requests(limit=10)
+        planned = {r.planned_at: r.request_id for r in found}
+        assert planned == {
+            at(s): schedule_request_id(record.id, at(s)) for s in (60, 80, 120, 140, 160)
+        }
+        (run,) = await again.repository.schedule_runs(record.id, limit=10)
+        assert (run.planned_at, run.renewals) == (at(60), 4)
+    finally:
+        await again.stop()
+
+
+async def test_schedules_wait_for_the_first_connection(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """停止中に過ぎて60秒以内に拾った pulse を、つながる前に failed にしない（起動 8 → 9）。"""
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    record = await container.schedules.create(pulse())
+    await container.stop()
+
+    clock.advance(90)
+    again = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    connected = asyncio.Event()
+    monkeypatch.setattr(again.link, "wait_ready", connected.wait)
+    await again.start()
+    try:
+        await again.writer.submit(_nothing)
+        assert await again.repository.schedule_runs(record.id, limit=10) == []
+        connected.set()
+
+        async def fired() -> bool:
+            return bool(await again.repository.schedule_runs(record.id, limit=10))
+
+        await wait_until_async(fired)
+        (run,) = await again.repository.schedule_runs(record.id, limit=10)
+        assert run.request_id == schedule_request_id(record.id, at(60))
+    finally:
+        await again.stop()
+
+
 async def _read[T](settings: Settings, query: Callable[[SqliteRepository], Awaitable[T]]) -> T:
     engine = reader_engine(settings.db_path)
     try:
@@ -375,8 +438,26 @@ async def test_contract_scenario_runs_until_stopped(settings: Settings) -> None:
     assert (settings.state_dir / "clean-shutdown").exists()
 
 
+async def test_contract_scenario_fires_schedule_1(settings: Settings) -> None:
+    """3秒の行：一時 DB の schedule_id 1 を、表の時刻ちょうど（ミリ秒）を予定時刻にして発火する。"""
+    container = build_container(settings, os_boot_id=lambda: "os-1")
+    await container.start()
+    try:
+        action = next(s.action for s in STEPS if s.checks == ("schedule_request_id",))
+        assert action is not None
+        due = container.clock.now().replace(microsecond=123_456)
+        await action(container, due)
+        (run,) = await container.repository.schedule_runs(1, limit=10)
+        assert run.planned_at == due.replace(microsecond=123_000)
+        assert run.request_id == schedule_request_id(1, run.planned_at)
+        next_at = container.schedules.next_at(1)
+        assert next_at is not None and next_at - due > timedelta(days=4)
+    finally:
+        await container.stop()
+
+
 def test_contract_scenario_table() -> None:
-    """第11章の表。P3 では、スケジュールの行（P4）だけを飛ばす。"""
+    """第11章の表。0秒の行は MqttLink の起動が兼ねる。"""
     assert [s.at_s for s in STEPS] == [0, 1, 2, 3, 4]
-    assert [s for s in STEPS if s.phase <= IMPLEMENTED_PHASE] == [s for s in STEPS if s.at_s != 3]
+    assert [s.at_s for s in STEPS if s.action is None] == [0]
     assert STEPS[0].checks == ("boot_after_online",)
