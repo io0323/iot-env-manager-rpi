@@ -160,7 +160,8 @@ async def test_rejected_shows_the_reason(
     request_id = gateway.link.requests()[0]["request_id"]
     await gateway.ack(request_id, "rejected", reason)
     response = await operator.get(f"/partials/requests/{request_id}")
-    assert response.status_code == 286 and text in response.text
+    assert response.status_code == 286
+    assert f"受け付けられませんでした（{text}）" in response.text
 
 
 async def test_failed_is_unconfirmed_and_shows_the_output(
@@ -179,7 +180,7 @@ async def test_failed_is_unconfirmed_and_shows_the_output(
     assert "現在の出力 50%（level 500）、owner manual" in body
     assert "実行されなかった" not in body and "後から" not in body
     await gateway.ack(request_id, "done")
-    assert "後から done を受信" in text_of(await operator.get("/partials/control"))
+    assert "後から結果（実行）を受信しました" in text_of(await operator.get("/partials/control"))
 
 
 async def test_hold_and_release(operator: Browser, gateway: Gateway) -> None:
@@ -307,7 +308,7 @@ async def test_approval(operator: Browser, gateway: Gateway) -> None:
     assert buttons(page)["解除を承認"] and "hx-confirm=" in page.text
 
     for status, reason, text in (
-        ("rejected", "unsafe", "条件が回復していません"),
+        ("rejected", "unsafe", "受け付けられませんでした（条件が回復していません）"),
         ("done", None, "解除しました"),
     ):
         await operator.post("/partials/approve-normal")

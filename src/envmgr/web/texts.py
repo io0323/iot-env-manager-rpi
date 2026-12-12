@@ -1,4 +1,4 @@
-"""画面の文言（詳細設計 第6章「画面での結果の表示」）。
+"""画面の文言（詳細設計 第6章「画面での結果の表示」の表、OQ-15）。
 
 failed は「実行を確認できませんでした」と書き、「実行されなかった」とは書かない（共通仕様 #62）。
 """
@@ -76,12 +76,15 @@ def result_text(record: RequestRecord) -> str:
     if record.status == "done":
         return "解除しました" if record.origin == "approval" else "実行しました"
     if record.status == "rejected":
-        return reason_text(record)
+        return f"受け付けられませんでした（{reason_text(record)}）"
     return f"実行を確認できませんでした（{reason_text(record)}）"
 
 
 def late_text(record: RequestRecord) -> str | None:
-    return None if record.late_status is None else f"後から {record.late_status} を受信"
+    """遅れて届いた結果。英語の status は出さない。"""
+    if record.late_status is None:
+        return None
+    return f"後から結果（{REQUEST_STATUS[record.late_status]}）を受信しました"
 
 
 def describe_operation(record: RequestRecord) -> str:
