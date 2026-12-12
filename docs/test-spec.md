@@ -189,7 +189,7 @@ RequestTracker・HoldManager は VirtualClock と偽の MqttLink（`tests/helper
 | test_cli.py::test_user_create | パスワードは標準入力から。DB には Argon2id のハッシュだけ | 詳細 第8章、NFR-07 |
 | test_config.py::test_session_secret_is_required_and_counted_in_bytes | `APP04_SESSION_SECRET` は必須、32バイト以上 | 詳細 第10章 |
 | test_lifecycle.py::test_restart_ends_holds_and_requests | 残った保持と要求は次の起動で restarted。更新は送らない | 詳細 第3章・第6章、D1 |
-| test_lifecycle.py::test_contract_scenario_table | 契約シナリオの表。P4 のスケジュールの行だけを飛ばす | 詳細 第11章 |
+| test_lifecycle.py::test_contract_scenario_table | 契約シナリオの表の時刻。0秒の行は MqttLink の起動が兼ねる | 詳細 第11章 |
 
 ### DB（tests/db）
 
@@ -232,3 +232,56 @@ RequestTracker・HoldManager は VirtualClock と偽の MqttLink（`tests/helper
 ### 契約（`make contract`）
 
 P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を加えた8チェック。`schedule_request_id` は P4 で加える。
+
+## P4（v0.4.0）
+
+### 単体（tests/unit）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_schedules.py::test_same_occurrence_fired_twice_sends_once | 同じ予定を並行で2回発火させても request は1回 | 詳細 第7章、FR-07 |
+| test_schedules.py::test_pulse_missed_while_stopped・test_missed_pulses_are_not_run_together | 停止中に過ぎた pulse：60秒以内（ちょうどを含む）は実行、過ぎたら skipped（missed）。たまった分をまとめて実行しない | 詳細 第7章「停止中に過ぎた予定と再起動」 |
+| test_schedules.py::test_window_continues_after_a_restart・test_restart_exactly_on_the_grid_sends_that_renewal_once | 再起動しても window の request_id は、止めなかったときと同じ。次の送り直しの時刻（S＋k×20秒 ≥ 現在）から続ける | 詳細 第7章 |
+| test_schedules.py::test_pulse_fires_at_the_planned_time | request の中身、request_id が `schedule_request_id(schedule_id, planned_at)` と一致、planned_at は予定時刻ちょうど | 詳細 第7章、共通 第4章 |
+| test_schedules.py::test_window_renews_on_the_grid_and_releases_at_the_end | 送り直しは S＋k×20秒からずれない。E に release | 詳細 第7章「window の送り直し」、共通 #59 |
+| test_schedules.py::test_window_goes_on_after_rejected_and_failed・test_window_goes_on_while_disconnected | 途中の rejected・failed・切断でも送り直しを続け、結果を行ごとに残す | 詳細 第7章 |
+| test_schedules.py::test_window_without_a_run_is_resumed・test_long_pause_resumes_the_window・test_window_that_ended_while_stopped・test_unfinished_results_are_failed_after_a_restart | 区間の途中からの再開（resumed）、停止中に終わった window の release、残った結果の restarted | 詳細 第3章・第7章 |
+| test_schedules.py::test_skip_if_met・test_skipped_window_is_not_resumed・test_skip_if_uses_the_latest_value・test_skip_if_that_cannot_be_judged_is_sent・test_operators | 条件の成立で skipped（skip_if）。stale・fault・値なし・状態不明なら送る | 詳細 第7章「定義」 |
+| test_schedules.py::test_day_boundaries_are_in_jst・test_occurrences_and_grid・test_json_round_trip | 曜日・日付の区切りは Asia/Tokyo、区間の終わりは含まない、保存の形 | 詳細 第7章 |
+| test_schedules.py::test_edit_recomputes_the_next_time・test_running_window_keeps_its_content_when_edited・test_disabling_or_deleting_stops_the_window・test_deleted_id_is_not_reused・test_bad_definition_is_refused | 編集は次の予定から。実行中の window は、編集なら元の内容で続け、無効化・削除ならその場で止めて release を送る | 詳細 第7章、OQ-17・18 |
+| test_schedules.py::test_stop_sends_no_release・test_one_failure_does_not_stop_the_others・test_failed_registration_is_recorded・test_other_requests_are_ignored・test_running_loop_wakes_up_by_itself | 停止では release を送らない。1つの失敗でほかの予定を止めない。常駐タスクが自分で起きる | 詳細 第3章・第7章 |
+| test_holds.py・test_requests.py の OQ-13 のテスト | 解除・置き換え・時間切れのあとに古い更新を再送しない。結果は期限まで待つ | 詳細 第6章、OQ-13 |
+| test_texts.py | 理由の文言が詳細設計 第6章の表と一致する。スケジュールの文言 | 詳細 第6章、OQ-15・21 |
+| test_lifecycle.py::test_window_continues_over_a_restart・test_schedules_wait_for_the_first_connection | 実物の DB で再起動をまたぐ。ScheduleLoop は最初の接続のあとに動く | 詳細 第3章・第7章 |
+| test_lifecycle.py::test_contract_scenario_fires_schedule_1 | 契約シナリオの3秒の行：schedule_id 1、planned_at はその時刻 | 詳細 第11章 |
+| test_static.py | 同梱した Swagger UI の SHA-256。画面は CDN を読まない | 詳細 第8章 |
+
+### DB（tests/db）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_migrate.py | 移行 0003 を含む適用と取り消し、モデルとの一致 | 詳細 第5章 |
+| test_repository.py::test_schedules・test_schedule_runs_are_unique_per_occurrence（SQLite とインメモリ） | 定義の保存、消した ID を使い回さない、(schedule_id, planned_at) の一意制約、送り直しの件数と失敗数 | 詳細 第5章・第7章 |
+| test_maintenance.py::test_retention_boundaries | schedule_runs・schedule_run_renewals は1年 | 詳細 第5章 |
+
+### API と画面（tests/api）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_schedules_api.py::test_crud・test_validation・test_duration_limits_are_accepted | CRUD、422（時刻・曜日・start < end・level・duration_s 1〜600・skip_if）、404 | 詳細 第7章・第8章、FR-07、OQ-16 |
+| test_schedules_api.py::test_roles・test_stopping | 変更は operator 以上（403・401）、停止中は 503 | 詳細 第8章 |
+| test_schedules_api.py::test_runs・test_runs_are_paged | 実行履歴、送り直しの件数と失敗数、カーソル、消したあとも読める | 詳細 第8章 |
+| test_operations_api.py::test_held_output_refuses_manual_requests、test_schedules_api.py::test_held_output_does_not_stop_a_schedule | 保持中の出力への手動の request は 409（hold-active）。スケジュールは対象にしない | 詳細 第6章、OQ-14 |
+| test_schedule_pages.py | 一覧と次回の予定時刻、登録・編集・有効／無効・削除、入力の誤り、実行履歴、viewer は参照だけ | 詳細 第8章、FR-07 |
+| test_pages.py::test_sparklines | 最新値カードの小グラフ：直近24時間の1分集約。カードの更新では描き直さない（hx-preserve） | 基本 第5章 |
+| test_pages.py::test_api_docs_use_the_bundled_swagger_ui | /api/docs は viewer 以上、同梱のファイルだけを使う | 詳細 第8章 |
+
+### MQTT 結合（tests/integration、`-m mqtt`）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_mqtt_requests.py::test_schedule_pulse_is_done | gw-01 簡易版を相手に pulse の request が done になる。request_id は決定的で、並行の発火でも1回 | 詳細 第7章・第11章、共通 第4章 |
+
+### 契約（`make contract`）
+
+`--only` なしで app-01 の全10チェック。省略もない（request_schema と schedule_request_id はスケジュールの request を観測して合格する）。
