@@ -26,7 +26,7 @@ from envmgr.web.auth import container_of, require_role
 from envmgr.web.cursor import decode_cursor, encode_cursor
 from envmgr.web.problems import ProblemError
 
-__all__ = ["router"]
+__all__ = ["ContainerDep", "Cursor", "Limit", "Operator", "Viewer", "router", "stopping_error"]
 
 router = APIRouter(prefix=API_PREFIX)
 
@@ -71,6 +71,8 @@ class RequestOut(BaseModel):
     args: dict[str, Any] | None
     lease_s: int | None
     hold_id: int | None
+    schedule_id: int | None
+    planned_at: str | None = Field(description="スケジュールの予定時刻。request_id のもと")
     status: RequestStatus
     reason: str | None
     detail: FailureDetail | None = Field(description="作品04が自分で failed にしたときの内訳")
@@ -151,6 +153,8 @@ def _request_out(r: RequestRecord) -> RequestOut:
         args=r.args,
         lease_s=r.lease_s,
         hold_id=r.hold_id,
+        schedule_id=r.schedule_id,
+        planned_at=_ts(r.planned_at),
         status=r.status,
         reason=r.reason,
         detail=r.detail,
@@ -196,7 +200,7 @@ def _invalid(exc: RequestInvalidError) -> ProblemError:
     )
 
 
-def _stopping() -> ProblemError:
+def stopping_error() -> ProblemError:
     return ProblemError(503, "停止中のため、新しい要求を受け付けない")
 
 
@@ -229,7 +233,7 @@ async def create_request(
             slug="hold-active",
         ) from exc
     except NotAcceptingError as exc:
-        raise _stopping() from exc
+        raise stopping_error() from exc
     return _accepted(response, record)
 
 
@@ -310,7 +314,7 @@ async def start_hold(
     except RequestInvalidError as exc:
         raise _invalid(exc) from exc
     except NotAcceptingError as exc:
-        raise _stopping() from exc
+        raise stopping_error() from exc
     response.headers["Location"] = f"{API_PREFIX}/holds/{hold.id}"
     return HoldStartedOut(**_hold_out(hold).model_dump(), request_id=request.request_id)
 
@@ -354,7 +358,7 @@ async def release_hold(
     try:
         record = await container.holds.release(hold_id, identity.label)
     except NotAcceptingError as exc:
-        raise _stopping() from exc
+        raise stopping_error() from exc
     if record is None:
         if await container.repository.hold(hold_id) is None:
             raise ProblemError(404, "その ID の保持はない")
@@ -373,5 +377,5 @@ async def approve(container: ContainerDep, identity: Operator, response: Respons
     except NotEmergencyError as exc:
         raise ProblemError(409, str(exc)) from exc
     except NotAcceptingError as exc:
-        raise _stopping() from exc
+        raise stopping_error() from exc
     return _accepted(response, record)

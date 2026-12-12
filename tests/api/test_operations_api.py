@@ -48,6 +48,8 @@ async def test_request_lifecycle(http: httpx.AsyncClient, gateway: Gateway) -> N
         "kind": "manual",
         **FAN,
         "hold_id": None,
+        "schedule_id": None,
+        "planned_at": None,
         "status": "done",
         "reason": None,
         "detail": None,
