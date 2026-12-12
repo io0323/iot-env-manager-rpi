@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import sqlite3
 from pathlib import Path
 
+import argon2
 import pytest
 
 from envmgr.cli import main
 from envmgr.constants import EXIT_CONFIG_ERROR, EXIT_OK
 from envmgr.domain.access import hash_token
+from tests.helpers import SESSION_SECRET
 
 
 @pytest.fixture
@@ -36,10 +39,35 @@ def test_db_upgrade_then_token_create(new_db: Path, capsys: pytest.CaptureFixtur
     assert rows == [("ci", "operator", hash_token(token))]
 
 
+def test_user_create(
+    new_db: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """パスワードは標準入力の1行目から読み、DB には Argon2id のハッシュだけを置く。"""
+
+    def create(name: str, stdin: str) -> int:
+        monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+        return main(["user", "create", "--role", "admin", "--name", name])
+
+    assert main(["db", "upgrade"]) == EXIT_OK
+    assert create("io", "ひみつ pass\n2行目\n") == EXIT_OK
+    with sqlite3.connect(new_db) as conn:
+        ((name, role, hashed),) = conn.execute("SELECT name, role, password_hash FROM users")
+    assert (name, role) == ("io", "admin")
+    assert hashed.startswith("$argon2id$")
+    assert argon2.PasswordHasher().verify(hashed, "ひみつ pass")
+    assert "ひみつ" not in "".join(capsys.readouterr())
+
+    assert create("io", "other\n") == EXIT_CONFIG_ERROR
+    assert "もういる" in capsys.readouterr().err
+    assert create("empty", "\n") == EXIT_CONFIG_ERROR
+    assert "空にできない" in capsys.readouterr().err
+
+
 def test_serve_refuses_a_pending_migration(
     new_db: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
+    monkeypatch.setenv("APP04_SESSION_SECRET", SESSION_SECRET)
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
     assert main(["serve"]) == EXIT_CONFIG_ERROR
     assert "app04 db upgrade" in caplog.text
@@ -61,6 +89,8 @@ def test_seed_history_command(new_db: Path, capsys: pytest.CaptureFixture[str]) 
         ["seed-history", "--days", "731"],
         ["token", "create", "--role", "root", "--name", "x"],
         ["token", "create", "--role", "viewer", "--name", " "],
+        ["user", "create", "--role", "root", "--name", "x"],
+        ["user", "create", "--role", "viewer", "--name", "x" * 65],
         ["token"],
         ["db"],
     ],

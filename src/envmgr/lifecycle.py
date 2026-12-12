@@ -6,13 +6,14 @@
 3. DB の移行の版を確かめる（未適用なら MigrationError → 終了コード 2）。BootRecord より先に行い、
    ここで止まったときは正常停止の印を消さない（OQ-10）
 4. BootRecord を読み、reset_reason を決める（印は読んだら消す）
-5. 保持（P3）
-6. boot_id を作り、EnvelopeBuilder と SeqCounter を用意する
-7〜8. 保存済みの状態を読み戻し、DbWriter を動かして、止まっていた間の集約を集計し直す（OQ-7）。
-   そのあと定期処理を始めてから MqttLink を起動する
+5. boot_id を作り、EnvelopeBuilder と SeqCounter を用意する
+6. 保存済みの状態を読み戻して DbWriter を動かし、前回の起動で残った保持を ended、要求を failed
+   （どちらも restarted）にして、止まっていた間の集約を集計し直す（OQ-7）
+7. 定期処理・RequestTracker・HoldManager を始めてから MqttLink を起動する
    （LWT → state(online) → BOOT → 購読）。受け取った電文をすぐ保存できるよう、書き手を先に動かす
 
-停止：定期処理を止める → DbWriter の待ち行列を書き切る → 未通知の DATA_DROPPED があれば出す →
+停止：新しい要求の受付を止める → HoldManager → RequestTracker → 定期処理を止める →
+DbWriter の待ち行列を書き切る → 未通知の DATA_DROPPED があれば出す →
 state(offline、retain) を発行して切断（切断までに受けた電文も書き切る）→ 正常停止の印を書く →
 ロックを外す
 """
@@ -28,6 +29,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from iotspec.clock import Clock, SystemClock
+from iotspec.constants import LEASE_RENEW_DIVISOR
 from iotspec.envelope import EnvelopeBuilder, SeqCounter
 from iotspec.ids import new_boot_id
 from iotspec.profile import Profile
@@ -35,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from envmgr.adapters.db.engine import reader_engine, writer_engine
 from envmgr.adapters.db.migrate import check_migrated
+from envmgr.adapters.db.operations import SqliteOperations
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.adapters.mqtt.link import LinkStatus, MqttLink
@@ -42,12 +45,21 @@ from envmgr.adapters.profiles import ProfileStore
 from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_os_boot_id
 from envmgr.adapters.system.process_lock import ProcessLock
 from envmgr.config import Settings
-from envmgr.constants import DEVICE_ID, PACKAGE_NAME, SHUTDOWN_PUBLISH_TIMEOUT_S, STATE_MODE
+from envmgr.constants import (
+    DEVICE_ID,
+    HOLD_LEASE_S,
+    PACKAGE_NAME,
+    SHUTDOWN_PUBLISH_TIMEOUT_S,
+    STATE_MODE,
+)
 from envmgr.domain.boot import BootDecision, decide_reset_reason
+from envmgr.services.accounts import Accounts
+from envmgr.services.holds import HoldManager
 from envmgr.services.ingestor import Ingestor
 from envmgr.services.maintenance import Maintenance
 from envmgr.services.ports import Repository
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.requests import RequestTracker
 from envmgr.services.writer import DbWriter
 
 __all__ = ["Container", "build_container", "package_version", "state_payload_factory"]
@@ -98,6 +110,9 @@ class Container:
     repository: Repository
     writer: DbWriter
     maintenance: Maintenance
+    tracker: RequestTracker
+    holds: HoldManager
+    accounts: Accounts
     started_at: datetime
     engines: tuple[AsyncEngine, ...] = ()
     lock: ProcessLock | None = None
@@ -112,11 +127,21 @@ class Container:
             raise
         self.writer.start()
         try:
+            now = self.clock.now()
+            await self.holds.restore(now)
+            await self.tracker.restore(now)
+        except BaseException:
+            await self.writer.stop()
+            await self._dispose()
+            raise
+        try:
             await self.maintenance.catch_up(self.clock.now())
         except Exception:
             # 集約は欠けたままになるが、取り込みを始めることを優先する（DbWriter が再試行した後）
             logger.exception("起動時の集約の集計し直しに失敗した")
         self.maintenance.start()
+        self.tracker.start()
+        self.holds.start()
         if isinstance(self.link, MqttLink):
             self.link.start()
         self._running = True
@@ -136,10 +161,13 @@ class Container:
             await engine.dispose()
 
     async def stop(self) -> None:
-        """定期処理 → 待ち行列を書き切る → DATA_DROPPED → MQTT の切断 → 正常停止の印 → ロック。"""
+        """受付・保持・要求・定期処理 → 書き切る → DATA_DROPPED → 切断 → 正常停止の印 → ロック。"""
         if not self._running:
             return
         self._running = False
+        self.tracker.close()
+        await self.holds.stop()
+        await self.tracker.stop()
         self.maintenance.stop()
         await self.writer.stop()
         await self._report_remaining_drops()
@@ -171,9 +199,13 @@ def build_container(
     *,
     clock: Clock | None = None,
     os_boot_id: OsBootIdReader = read_os_boot_id,
+    hold_lease_s: int = HOLD_LEASE_S,
 ) -> Container:
     """ロックを取り、起動要因を決め、部品を組み立てる。ロックが取れなければ LockHeldError、
-    DB に未適用の移行があれば MigrationError。"""
+    DB に未適用の移行があれば MigrationError。
+
+    hold_lease_s は保持の lease_s。更新はその3分の1ごと（契約シナリオだけ短くする）。
+    """
     clock = clock if clock is not None else SystemClock()
     lock = ProcessLock(settings.state_dir)
     lock.acquire()
@@ -208,6 +240,10 @@ def build_container(
             },
             on_message=ingestor.handle,
         )
+        repository = SqliteRepository(read_engine)
+        operations = SqliteOperations(writer)
+        tracker = RequestTracker(operations, link, registry, clock)
+        ingestor.ack_sink = tracker
         return Container(
             settings=settings,
             clock=clock,
@@ -217,9 +253,18 @@ def build_container(
             registry=registry,
             ingestor=ingestor,
             link=link,
-            repository=SqliteRepository(read_engine),
+            repository=repository,
             writer=writer,
             maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
+            tracker=tracker,
+            holds=HoldManager(
+                operations,
+                tracker,
+                clock,
+                lease_s=hold_lease_s,
+                interval_s=hold_lease_s / LEASE_RENEW_DIVISOR,
+            ),
+            accounts=Accounts(repository, clock),
             engines=(write_engine, read_engine),
             started_at=clock.now(),
             lock=lock,

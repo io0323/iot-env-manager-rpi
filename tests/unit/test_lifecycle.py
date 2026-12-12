@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,10 @@ from iotspec.profile import PROFILE_DIR, load_profile
 from iotspec.schema import validate
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from envmgr.adapters.db.engine import reader_engine
 from envmgr.adapters.db.migrate import MigrationError
+from envmgr.adapters.db.operations import SqliteOperations
+from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.mqtt.link import MqttLink, NotConnectedError
 from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import Settings, load_settings
@@ -23,6 +26,7 @@ from envmgr.contract_scenario import IMPLEMENTED_PHASE, STEPS, run_contract_scen
 from envmgr.domain.boot import BootDecision
 from envmgr.lifecycle import build_container, package_version, state_payload_factory
 from tests.helpers import (
+    SESSION_SECRET,
     T0,
     build,
     builder,
@@ -32,6 +36,7 @@ from tests.helpers import (
     topic,
     virtual_clock,
 )
+from tests.records import make_request
 
 
 @pytest.fixture
@@ -51,6 +56,7 @@ def settings(
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
     monkeypatch.setenv("APP04_MQTT_URL", f"mqtt://127.0.0.1:{closed_port}")
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("APP04_SESSION_SECRET", SESSION_SECRET)
     return load_settings()
 
 
@@ -215,6 +221,53 @@ async def test_aggregates_span_a_stop(settings: Settings) -> None:
         await container.stop()
 
 
+async def test_restart_ends_holds_and_requests(settings: Settings) -> None:
+    """残った保持と要求は、次の起動で restarted として終える。再開はしない（第3章・第6章）。"""
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    operations = SqliteOperations(container.writer)
+    await operations.add_request(make_request(request_id="left"))
+    hold = await operations.add_hold(
+        target="mcu-cpp-01",
+        actuator_id="pump",
+        level=500,
+        lease_s=60,
+        started_at=T0,
+        until=T0 + timedelta(hours=1),
+        created_by="user:io",
+    )
+    await container.stop()
+    row = await _read(settings, lambda r: r.request("left"))
+    assert row is not None and row.status == "pending"  # 停止ではそのまま残す
+
+    clock.advance(60)
+    again = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await again.start()
+    try:
+        row = await again.repository.request("left")
+        assert row is not None and (row.status, row.detail) == ("failed", "restarted")
+        ended = await again.repository.hold(hold.id)
+        assert ended is not None
+        assert (ended.status, ended.end_reason, ended.ended_at) == (
+            "ended",
+            "restarted",
+            clock.now(),
+        )
+        assert again.holds.active(hold.id) is None
+        assert len(await again.repository.requests(limit=10)) == 1  # 更新を送っていない
+    finally:
+        await again.stop()
+
+
+async def _read[T](settings: Settings, query: Callable[[SqliteRepository], Awaitable[T]]) -> T:
+    engine = reader_engine(settings.db_path)
+    try:
+        return await query(SqliteRepository(engine))
+    finally:
+        await engine.dispose()
+
+
 async def test_failed_catch_up_does_not_stop_the_start(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -323,7 +376,7 @@ async def test_contract_scenario_runs_until_stopped(settings: Settings) -> None:
 
 
 def test_contract_scenario_table() -> None:
-    """第11章の表の骨組み。P2 までに動かすのは 0秒の行（state(online) → BOOT）だけ。"""
+    """第11章の表。P3 では、スケジュールの行（P4）だけを飛ばす。"""
     assert [s.at_s for s in STEPS] == [0, 1, 2, 3, 4]
-    assert [s for s in STEPS if s.phase <= IMPLEMENTED_PHASE] == [STEPS[0]]
+    assert [s for s in STEPS if s.phase <= IMPLEMENTED_PHASE] == [s for s in STEPS if s.at_s != 3]
     assert STEPS[0].checks == ("boot_after_online",)

@@ -11,13 +11,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from iotspec.clock import Clock, VirtualClock, format_ts
-from iotspec.envelope import EnvelopeBuilder, SeqCounter
+from iotspec.envelope import Envelope, EnvelopeBuilder, SeqCounter
 
 from envmgr.adapters.mqtt.link import NotConnectedError
 
 T0 = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
 """テストの基準時刻（UTC）。"""
 SITE = "home"
+SESSION_SECRET = "test-session-secret-0123456789abcdef"
 
 
 def virtual_clock(start: datetime = T0) -> VirtualClock:
@@ -109,7 +110,10 @@ async def wait_until_async(
 
 @dataclass
 class FakeLink:
-    """MqttLink の偽物（LinkStatus と EventLink を満たす）。発行したものは published に残す。"""
+    """MqttLink の偽物（LinkStatus・EventLink・RequestLink を満たす）。
+
+    発行したものは published に残す。clock を渡すと、エンベロープの時刻にその時計を使う。
+    """
 
     connected: bool = True
     last_received_at: datetime | None = None
@@ -117,7 +121,21 @@ class FakeLink:
     boot_sent: bool = True
     published: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
-    async def publish(self, kind: str, payload: Mapping[str, Any]) -> None:
+    clock: Clock = field(default_factory=lambda: VirtualClock(T0))
+    _builder: EnvelopeBuilder | None = None
+
+    @property
+    def ready(self) -> bool:
+        return self.connected
+
+    async def publish(self, kind: str, payload: Mapping[str, Any]) -> Envelope:
         if not self.connected:
             raise NotConnectedError("MQTT につながっていない")
         self.published.append((kind, dict(payload)))
+        if self._builder is None:
+            self._builder = builder("app-01", self.clock, self.boot_id)
+        return self._builder.build(kind, payload)
+
+    def requests(self) -> list[dict[str, Any]]:
+        """発行した request の payload。"""
+        return [p for kind, p in self.published if kind == "request"]
