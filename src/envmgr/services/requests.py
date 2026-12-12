@@ -19,7 +19,7 @@ import aiomqtt
 from iotspec.clock import Clock
 from iotspec.constants import DEVICE_GW_01, KIND_REQUEST, SCHEMA_NAMES
 from iotspec.envelope import Envelope
-from iotspec.ids import new_boot_id, new_ulid
+from iotspec.ids import new_boot_id, new_ulid, schedule_request_id
 from iotspec.schema import validate
 
 from envmgr.adapters.mqtt.link import NotConnectedError
@@ -47,6 +47,7 @@ __all__ = [
     "RequestInvalidError",
     "RequestLink",
     "RequestTracker",
+    "ScheduleRef",
 ]
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,18 @@ class Command:
     lease_s: int | None = None
 
 
+@dataclass(frozen=True)
+class ScheduleRef:
+    """スケジュールの予定1回。planned_at は計算で決めた予定時刻（現在時刻から作らない）。"""
+
+    id: int
+    planned_at: datetime
+
+    @property
+    def request_id(self) -> str:
+        return schedule_request_id(self.id, self.planned_at)
+
+
 @dataclass
 class _Entry:
     record: RequestRecord
@@ -115,7 +128,7 @@ class RequestTracker:
         self._ticker = Ticker("request-tracker", clock, self.tick)
 
     def add_listener(self, listener: Callable[[RequestRecord], None]) -> None:
-        """要求が終端になったら呼ぶ関数を足す（HoldManager）。"""
+        """要求が終端になったら呼ぶ関数を足す（HoldManager・ScheduleLoop）。"""
         self._listeners.append(listener)
 
     @property
@@ -126,15 +139,20 @@ class RequestTracker:
 
     def validate(self, command: Command) -> None:
         """request の Schema で検査する。適合しなければ RequestInvalidError。"""
-        self._check(self._record(command, "manual", "", None))
+        self._check(self._record(command, "manual", "", None, None))
 
     def _record(
-        self, command: Command, origin: Origin, created_by: str, hold_id: int | None
+        self,
+        command: Command,
+        origin: Origin,
+        created_by: str,
+        hold_id: int | None,
+        schedule: ScheduleRef | None,
     ) -> RequestRecord:
         return RequestRecord(
-            request_id=new_ulid(self._clock),
+            request_id=new_ulid(self._clock) if schedule is None else schedule.request_id,
             origin=origin,
-            kind="manual",
+            kind="manual" if schedule is None else "schedule",
             target=command.target,
             op=command.op,
             args=command.args,
@@ -142,6 +160,8 @@ class RequestTracker:
             created_at=self._clock.now(),
             created_by=created_by,
             hold_id=hold_id,
+            schedule_id=None if schedule is None else schedule.id,
+            planned_at=None if schedule is None else schedule.planned_at,
         )
 
     def _check(self, record: RequestRecord) -> None:
@@ -170,11 +190,12 @@ class RequestTracker:
         origin: Origin,
         created_by: str,
         hold_id: int | None = None,
+        schedule: ScheduleRef | None = None,
     ) -> RequestRecord:
         """登録する。送信は常駐タスクが行う。送れないと分かっていれば、送らずに failed にする。"""
         if not self._accepting:
             raise NotAcceptingError("停止中")
-        record = self._record(command, origin, created_by, hold_id)
+        record = self._record(command, origin, created_by, hold_id, schedule)
         self._check(record)
         refusal = self._refusal()
         if refusal is not None:
