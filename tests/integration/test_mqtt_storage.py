@@ -176,3 +176,16 @@ async def test_data_dropped_is_published(app: Container, observer: Observer) -> 
     }
     assert seen.message["seq"] == observer.boots()[0].message["seq"] + 1
     assert validate(seen.message) == []
+
+
+async def test_remaining_drops_are_published_before_offline(
+    app: Container, observer: Observer
+) -> None:
+    """60秒ごとの通知を待たずに止めても、DATA_DROPPED が state(offline) の前に1件出る。"""
+    await wait_until(lambda: len(observer.boots()) == 1 and link_of(app).connected)
+    app.writer._capacity = 5
+    app.writer.put([make_reading(at(i)) for i in range(8)])
+    await app.stop()
+    await wait_until(lambda: len(observer.states("offline")) >= 1)
+    own = [s.payload.get("code") or s.payload.get("status") for s in observer.from_app()]
+    assert own == ["online", "BOOT", "DATA_DROPPED", "offline"]

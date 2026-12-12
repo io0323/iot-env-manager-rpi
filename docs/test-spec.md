@@ -137,6 +137,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | test_maintenance.py::test_catch_up_*・test_stats.py::test_catch_up_starts_before_the_last_bucket | 起動時に、1m は最後の区間の10分前から raw で、1h は2時間前から 1m で集計し直す。raw の保持期間より前の区間は作り直さない。集約がまだないとき | OQ-7 |
 | test_lifecycle.py::test_aggregates_span_a_stop・test_failed_catch_up_does_not_stop_the_start | 停止をまたいでも、停止の直前の値が 1m・1h に入る。集計し直しに失敗しても起動は続ける | OQ-7 |
 | test_maintenance.py::test_retention_boundaries・test_expire_returns_free_pages | 7日・90日・2年・1年の境界。空いたページを返す | 詳細 第5章、NFR-03 |
+| test_lifecycle.py::test_stop_reports_remaining_drops_before_offline・test_stop_without_drops_reports_nothing・test_stop_continues_when_the_report_fails | 停止：待ち行列を書き切る → 未通知の DATA_DROPPED（あれば1件）→ state(offline)。出せなくても止まる（P3 手順2） | 詳細 第3章「停止の順序」5 |
 | test_maintenance.py::test_schedule_in_asia_tokyo・test_series_of_lists_every_pair | 定期処理の時刻と間隔（Asia/Tokyo、stale 5秒、DATA_DROPPED 60秒）、系列の一覧 | 詳細 第4章・第5章 |
 | test_seed_history.py | 同じ種で同じデータ、実行した時刻によらない値、保持の形どおりのテーブル、日周・昼夜・給水の形、実際の値を上書きしない、系列の一覧、自前のシナリオ | 詳細 第10章、FR-13、共通 #53 |
 
@@ -158,6 +159,7 @@ repository は `tests/memory.py` のインメモリ実装を使う。
 | テスト | 確かめること | 根拠 |
 |---|---|---|
 | test_mqtt_storage.py::test_simulated_devices_reach_db_and_api | iotspec-sim の代役（mcu-cpp-01・gw-01 簡易版）の telemetry が DB・/readings/latest・/readings・/devices に入る | 詳細 第11章、FR-01・FR-02 |
+| test_mqtt_storage.py::test_remaining_drops_are_published_before_offline | 停止のとき、未通知の分が state(offline) の前に1件出る（P3 手順2） | 詳細 第3章「停止の順序」5 |
 | test_mqtt_storage.py::test_data_dropped_is_published | あふれたら app-01 の event DATA_DROPPED が1件出る。捨てていなければ出ない | 共通 第6章、OQ-6 |
 | test_mqtt_storage.py::test_skewed_telemetry_is_recorded_but_not_published | ts を10分ずらした telemetry：件数2・記録1行、/devices と /health に出る。MQTT に CLOCK_SKEW が出ない | 詳細 第4章、共通 v0.2.8 #65 |
 

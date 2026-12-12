@@ -62,7 +62,7 @@ PUBLISH_RETRY_INTERVAL_S: Final = 0.05
 
 # --- 停止 ---
 SHUTDOWN_PUBLISH_TIMEOUT_S: Final = 5.0
-"""停止時の state(offline) の発行を待つ上限。"""
+"""停止時の発行（DATA_DROPPED、state(offline)）を待つ上限。それぞれに当てる。"""
 
 # --- DB（詳細設計 第5章） ---
 DEFAULT_DB_PATH: Final = "./var/app04.db"

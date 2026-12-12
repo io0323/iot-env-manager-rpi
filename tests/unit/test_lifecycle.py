@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from iotspec.profile import PROFILE_DIR, load_profile
@@ -126,6 +127,60 @@ async def test_stop_writes_out_the_queue_and_start_restores_it(settings: Setting
         assert finding.detected_at == T0
     finally:
         await again.stop()
+
+
+async def _stop_with_drops(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, dropped: int, *, fail: bool = False
+) -> list[str]:
+    """起動 → dropped 件を捨てる → 停止、で起きたことを順に返す。"""
+    container = build_container(settings, os_boot_id=lambda: "os-1")
+    await container.start()
+    link, calls = container.link, list[str]()
+    assert isinstance(link, MqttLink)
+    link_stop, writer_stop = link.stop, container.writer.stop
+
+    async def publish(kind: str, payload: Mapping[str, Any]) -> None:
+        calls.append(f"{payload['code']} {payload['detail']['count']}")
+        if fail:
+            raise RuntimeError("だめ")
+
+    async def stop_link() -> None:
+        calls.append("offline")
+        await link_stop()
+
+    async def stop_writer() -> None:
+        await writer_stop()
+        calls.append(f"drained {container.writer.pending}")
+
+    monkeypatch.setattr(link, "_boot_sent", True)
+    monkeypatch.setattr(link, "publish", publish)
+    monkeypatch.setattr(link, "stop", stop_link)
+    monkeypatch.setattr(container.writer, "stop", stop_writer)
+    container.writer.queue_dropped += dropped
+    await container.stop()
+    assert (settings.state_dir / "clean-shutdown").exists()
+    return calls
+
+
+async def test_stop_reports_remaining_drops_before_offline(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未通知の捨てた件数は、待ち行列を書き切ったあと、state(offline) の前に1件で知らせる。"""
+    calls = await _stop_with_drops(settings, monkeypatch, 7)
+    assert calls == ["drained 0", "DATA_DROPPED 7", "offline"]
+
+
+async def test_stop_without_drops_reports_nothing(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _stop_with_drops(settings, monkeypatch, 0) == ["drained 0", "offline"]
+
+
+async def test_stop_continues_when_the_report_fails(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = await _stop_with_drops(settings, monkeypatch, 1, fail=True)
+    assert calls == ["drained 0", "DATA_DROPPED 1", "offline"]
 
 
 async def test_aggregates_span_a_stop(settings: Settings) -> None:

@@ -12,12 +12,14 @@
    そのあと定期処理を始めてから MqttLink を起動する
    （LWT → state(online) → BOOT → 購読）。受け取った電文をすぐ保存できるよう、書き手を先に動かす
 
-停止：定期処理を止める → DbWriter の待ち行列を書き切る → state(offline、retain) を発行して切断
-（切断までに受けた電文も書き切る）→ 正常停止の印を書く → ロックを外す
+停止：定期処理を止める → DbWriter の待ち行列を書き切る → 未通知の DATA_DROPPED があれば出す →
+state(offline、retain) を発行して切断（切断までに受けた電文も書き切る）→ 正常停止の印を書く →
+ロックを外す
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,7 +42,7 @@ from envmgr.adapters.profiles import ProfileStore
 from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_os_boot_id
 from envmgr.adapters.system.process_lock import ProcessLock
 from envmgr.config import Settings
-from envmgr.constants import DEVICE_ID, PACKAGE_NAME, STATE_MODE
+from envmgr.constants import DEVICE_ID, PACKAGE_NAME, SHUTDOWN_PUBLISH_TIMEOUT_S, STATE_MODE
 from envmgr.domain.boot import BootDecision, decide_reset_reason
 from envmgr.services.ingestor import Ingestor
 from envmgr.services.maintenance import Maintenance
@@ -134,12 +136,13 @@ class Container:
             await engine.dispose()
 
     async def stop(self) -> None:
-        """定期処理 → 待ち行列を書き切る → MQTT の切断 → 正常停止の印 → ロックを外す。"""
+        """定期処理 → 待ち行列を書き切る → DATA_DROPPED → MQTT の切断 → 正常停止の印 → ロック。"""
         if not self._running:
             return
         self._running = False
         self.maintenance.stop()
         await self.writer.stop()
+        await self._report_remaining_drops()
         if isinstance(self.link, MqttLink):
             await self.link.stop()
         await self.writer.drain()  # 切断するまでに受けた電文
@@ -149,6 +152,18 @@ class Container:
         if self.lock is not None:
             self.lock.release()
         logger.info("停止しました")
+
+    async def _report_remaining_drops(self) -> None:
+        """まだ知らせていない捨てた件数を、state(offline) の前に知らせる（第3章「停止の順序」5）。
+
+        出せなくても停止は続ける。
+        """
+        try:
+            await asyncio.wait_for(
+                self.maintenance.report_dropped(self.clock.now()), SHUTDOWN_PUBLISH_TIMEOUT_S
+            )
+        except Exception as exc:
+            logger.warning("停止時の DATA_DROPPED を発行できない: %r", exc)
 
 
 def build_container(
