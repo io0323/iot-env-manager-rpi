@@ -1,0 +1,28 @@
+# 作品04のデモ・結合テスト用のシナリオ（詳細設計 第10章「模擬データ」）。iotspec-sim で流す。
+# mcu_cpp_01 の代役には7チャネル分の信号を書く（共通仕様 #53）。gw-01 は簡易版（品質の件数と自己監視）。
+# 時刻の目盛りは UTC（iotspec.sim.signals）。日本時間14時 = UTC 5時。
+# daylight は日付をまたげないので、日の出は UTC 0時（日本時間9時）にする。
+# start は固定の日時なので、そのまま流すと作品04は時刻ずれ（±5分超）と判定して ts を受信時刻に
+# 置き換える。結合テストは start を現在時刻に替えて流す（docs/open-questions.md OQ-9）。
+name: app04_demo
+description: mcu-cpp-01（7チャネル）と gw-01 簡易版が異常なしで動く
+start: "2026-12-12T00:00:00.000Z"
+speed: 1
+duration_s: 3600
+seed: 4
+devices:
+  - device_id: mcu-cpp-01
+    type: mcu_cpp_01
+    initial_mode: auto
+    local_rules:
+      fan_main: 200
+    signals:
+      temp_air: {kind: diurnal, mean: 24.0, amplitude: 6.0, peak_hour: 5, noise: 0.2}
+      humidity: {kind: diurnal, mean: 55.0, amplitude: -10.0, peak_hour: 5, noise: 1.0}
+      pressure: {kind: constant, value: 1013.2, noise: 0.3}
+      lux: {kind: daylight, max: 20000, sunrise_hour: 0, sunset_hour: 9, noise: 150}
+      soil: {kind: soil, start: 45.0, decay_per_hour: 0.8, refill_per_pump_s: 0.2, noise: 0.1}
+      temp_aux: {kind: diurnal, mean: 23.5, amplitude: 5.0, peak_hour: 5, noise: 0.2}
+      humidity_aux: {kind: diurnal, mean: 57.0, amplitude: -9.0, peak_hour: 5, noise: 1.0}
+  - device_id: gw-01
+    type: gw_01_lite

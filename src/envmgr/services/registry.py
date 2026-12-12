@@ -5,19 +5,24 @@
 - 最新値（遅延到着では更新しない）、telemetry の device_state
 - actuators の level・owner（telemetry から）と min・max・max_on_s（state から）
 
-stale の判定は P2（ここでは period_ms を持つところまで）。保存も P2。
+- stale（更新停止）：Maintenance が5秒ごとに check_stale を呼ぶ。新しい値を受けたら解ける
+
+保存は DbWriter が行う。起動時に restore で前回までの保存内容を読み戻す
+（MQTT が切れていても表示できるように）。
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
 from iotspec.envelope import Envelope
+from iotspec.quality import is_stale
 
 from envmgr.adapters.profiles import ProfileStore
+from envmgr.services import records
 
 __all__ = [
     "ActuatorOutput",
@@ -68,6 +73,8 @@ class DeviceRecord:
     device_state: str | None = None
     latest: dict[str, LatestReading] = field(default_factory=dict)
     actuators: dict[str, ActuatorOutput] = field(default_factory=dict)
+    stale: set[str] = field(default_factory=set)
+    """更新停止と判定したチャネル。"""
     last_state_at: datetime | None = None
     last_seen_at: datetime | None = None
 
@@ -76,6 +83,8 @@ class DeviceRegistry:
     def __init__(self, profiles: ProfileStore) -> None:
         self._profiles = profiles
         self._devices: dict[str, DeviceRecord] = {}
+        self.stale_transitions = 0
+        """チャネルが stale に変わった回数（起動からの累積）。"""
 
     # ------------------------------------------------------------ 参照
 
@@ -114,7 +123,60 @@ class DeviceRegistry:
             return record.channel_periods[channel]
         return self._profiles.period_ms(device_id, channel)
 
+    def is_stale(
+        self, device_id: str, channel: str, last_update: datetime, now: datetime
+    ) -> bool | None:
+        """最終更新から周期の3倍を超えたか。周期が分からなければ None（判定しない）。"""
+        period = self.period_ms(device_id, channel)
+        return None if period is None else is_stale(last_update, period, now)
+
     # ------------------------------------------------------------ 更新
+
+    def restore(
+        self,
+        devices: Iterable[records.DeviceRecord],
+        readings: Iterable[records.ReadingRecord],
+        actuators: Iterable[records.ActuatorRecord],
+        now: datetime,
+    ) -> None:
+        """前回までに保存した状態を読み戻す。すでに止まっているチャネルは切り替わりに数えない。"""
+        for row in devices:
+            record = self._record(row.device_id)
+            record.state_status = row.status
+            record.boot_id = row.boot_id
+            record.mode = row.mode
+            record.bridged_by = row.bridged_by
+            record.fw_version = row.fw_version
+            record.last_state_at = row.last_state_at
+            record.last_seen_at = row.last_seen_at
+            self._apply_specs(record, row.channels, row.actuators)
+        for r in readings:
+            self._record(r.device_id).latest[r.channel] = LatestReading(
+                value=r.value, unit=r.unit, quality=r.quality, ts=r.ts, received_at=r.received_at
+            )
+        for a in actuators:
+            self._record(a.device_id).actuators[a.actuator_id] = ActuatorOutput(
+                level=a.level, owner=a.owner, ts=a.ts
+            )
+        self._mark_stale(now)
+
+    def check_stale(self, now: datetime) -> int:
+        """stale の判定（第4章。Maintenance が5秒ごとに呼ぶ）。stale に変わった数を返す。"""
+        changed = self._mark_stale(now)
+        self.stale_transitions += changed
+        return changed
+
+    def _mark_stale(self, now: datetime) -> int:
+        changed = 0
+        for record in self._devices.values():
+            for channel, latest in record.latest.items():
+                if self.is_stale(record.device_id, channel, latest.received_at, now):
+                    if channel not in record.stale:
+                        record.stale.add(channel)
+                        changed += 1
+                else:
+                    record.stale.discard(channel)
+        return changed
 
     def _record(self, device_id: str) -> DeviceRecord:
         record = self._devices.get(device_id)
@@ -134,19 +196,23 @@ class DeviceRegistry:
         record.fw_version = str(payload["fw_version"])
         bridged_by = payload.get("bridged_by")
         record.bridged_by = None if bridged_by is None else str(bridged_by)
-        record.channel_periods = {
-            str(c["channel"]): int(c["period_ms"]) for c in payload.get("channels", [])
-        }
+        self._apply_specs(record, payload.get("channels", []), payload.get("actuators", []))
+        record.last_state_at = received_at
+        record.last_seen_at = received_at
+
+    @staticmethod
+    def _apply_specs(
+        record: DeviceRecord, channels: list[dict[str, Any]], actuators: list[dict[str, Any]]
+    ) -> None:
+        record.channel_periods = {str(c["channel"]): int(c["period_ms"]) for c in channels}
         record.actuator_specs = {
             str(a["id"]): ActuatorSpec(
                 float(a["min"]),
                 float(a["max"]),
                 None if a.get("max_on_s") is None else float(a["max_on_s"]),
             )
-            for a in payload.get("actuators", [])
+            for a in actuators
         }
-        record.last_state_at = received_at
-        record.last_seen_at = received_at
 
     def apply_telemetry(
         self, envelope: Envelope, received_at: datetime, late_channels: Collection[str] = ()
@@ -166,6 +232,7 @@ class DeviceRegistry:
                 ts=envelope.ts,
                 received_at=received_at,
             )
+            record.stale.discard(channel)
         for actuator in payload.get("actuators", []):
             owner = actuator.get("owner")
             record.actuators[str(actuator["id"])] = ActuatorOutput(

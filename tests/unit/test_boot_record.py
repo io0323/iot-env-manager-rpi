@@ -8,96 +8,82 @@ from pathlib import Path
 import pytest
 
 from envmgr.adapters.system.boot_record import BootRecord, read_os_boot_id
-from envmgr.domain.boot import BootDecision
+from envmgr.domain.boot import BootDecision, decide_reset_reason
 
 
-def record(state_dir: Path, os_boot_id: str | None) -> BootRecord:
-    return BootRecord(state_dir, lambda: os_boot_id)
+def boot(state_dir: Path, os_boot_id: str | None) -> BootDecision:
+    """1回の起動：証拠を集めて判定する。"""
+    return decide_reset_reason(BootRecord(state_dir, lambda: os_boot_id).consume())
 
 
 def test_first_boot_writes_os_boot_id(tmp_path: Path) -> None:
-    rec = record(tmp_path, "boot-A")
-    evidence = rec.consume()
-    assert evidence.decide() == BootDecision("power_on", "first_boot")
-    assert rec.os_boot_id_path.read_text() == "boot-A\n"
+    assert boot(tmp_path, "boot-A") == BootDecision("power_on", "no_previous_record")
+    assert (tmp_path / "os-boot-id").read_text() == "boot-A\n"
 
 
-def test_clean_shutdown_then_restart_is_software_and_marker_is_consumed(tmp_path: Path) -> None:
-    record(tmp_path, "boot-A").consume()
-    rec = record(tmp_path, "boot-A")
-    assert rec.mark_clean_shutdown()
-    assert rec.marker_path.read_text() == "clean\n"
-
-    assert rec.consume().decide() == BootDecision("software", "clean_shutdown_marker")
-    assert not rec.marker_path.exists()  # 読んだら消す
+def test_clean_shutdown_is_software_and_marker_is_consumed(tmp_path: Path) -> None:
+    boot(tmp_path, "boot-A")
+    record = BootRecord(tmp_path, lambda: "boot-A")
+    assert record.mark_clean_shutdown()
+    assert record.marker_path.read_text() == "clean\n"
+    assert boot(tmp_path, "boot-A") == BootDecision("software", "clean_shutdown_marker")
+    assert not record.marker_path.exists()  # 読んだら消す
     # 次に異常で止まると、前の印で software と誤らない
-    assert record(tmp_path, "boot-A").consume().decide() == BootDecision("watchdog", "same_os_boot")
+    assert boot(tmp_path, "boot-A") == BootDecision("watchdog", "same_os_boot")
 
 
-def test_crash_on_new_os_boot_is_power_on(tmp_path: Path) -> None:
-    record(tmp_path, "boot-A").consume()
-    rec = record(tmp_path, "boot-B")
-    assert rec.consume().decide() == BootDecision("power_on", "new_os_boot")
-    assert rec.os_boot_id_path.read_text() == "boot-B\n"
+def test_crash_then_new_os_boot_is_power_on(tmp_path: Path) -> None:
+    boot(tmp_path, "boot-A")
+    assert boot(tmp_path, "boot-B") == BootDecision("power_on", "new_os_boot")
+    assert (tmp_path / "os-boot-id").read_text() == "boot-B\n"
 
 
-def test_os_boot_id_unavailable(tmp_path: Path) -> None:
-    """OS の boot_id が取れない：前回と違うとみなし、前回の記録は書き換えない。"""
-    record(tmp_path, "boot-A").consume()
-    rec = record(tmp_path, None)
-    assert rec.consume().decide() == BootDecision("power_on", "new_os_boot")
-    assert rec.os_boot_id_path.read_text() == "boot-A\n"
+def test_os_boot_id_unavailable_is_unknown(tmp_path: Path) -> None:
+    boot(tmp_path, "boot-A")
+    assert boot(tmp_path, None) == BootDecision("unknown", "os_boot_id_unreadable")
+    assert (tmp_path / "os-boot-id").read_text() == "boot-A\n"  # 前回の記録は書き換えない
 
 
 @pytest.mark.parametrize("content", [b"", b"   \n", b"\xff\xfe\x00", b"x" * 300])
-def test_corrupt_os_boot_id_is_power_on(
+def test_corrupt_record_is_unknown(
     tmp_path: Path, content: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
     (tmp_path / "os-boot-id").write_bytes(content)
-    rec = record(tmp_path, "boot-A")
     with caplog.at_level(logging.WARNING):
-        decision = rec.consume().decide()
-    assert decision.reset_reason == "power_on"
-    assert any("壊れている" in r.message or "読めない" in r.message for r in caplog.records)
-    assert rec.os_boot_id_path.read_text() == "boot-A\n"  # いまの値で書き直す
+        assert boot(tmp_path, "boot-A") == BootDecision("unknown", "record_unreadable")
+    assert any("記録を読めない" in r.message for r in caplog.records)
+    assert (tmp_path / "os-boot-id").read_text() == "boot-A\n"  # いまの値で書き直す
 
 
-def test_corrupt_marker_is_power_on_even_on_same_os_boot(
+def test_record_that_is_not_a_regular_file_is_unknown(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    record(tmp_path, "boot-A").consume()
-    (tmp_path / "clean-shutdown").write_text("garbage")
-    rec = record(tmp_path, "boot-A")
+    (tmp_path / "os-boot-id").mkdir()
     with caplog.at_level(logging.WARNING):
-        decision = rec.consume().decide()
-    assert decision.reset_reason == "power_on"
-    assert not rec.marker_path.exists()
-    assert any("正常停止の印が壊れている" in r.message for r in caplog.records)
+        assert boot(tmp_path, "boot-A") == BootDecision("unknown", "record_unreadable")
 
 
-def test_unreadable_marker_is_power_on(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """印の場所がディレクトリ（読めない・消せない）でも起動は止めない。"""
-    record(tmp_path, "boot-A").consume()
-    (tmp_path / "clean-shutdown").mkdir()
-    with caplog.at_level(logging.WARNING):
-        decision = record(tmp_path, "boot-A").consume().decide()
-    assert decision.reset_reason == "power_on"
+def test_marker_is_judged_by_existence(tmp_path: Path) -> None:
+    """作品03 と同じく、印は中身でなく有無で決める。"""
+    (tmp_path / "clean-shutdown").write_bytes(b"")
+    assert boot(tmp_path, "boot-A") == BootDecision("software", "clean_shutdown_marker")
 
 
-def test_unwritable_state_dir_does_not_raise(
+def test_unusable_state_dir_does_not_raise(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """印の有無も記録も読めない（パスの途中がファイル）。起動は止めない。"""
     blocker = tmp_path / "file"
     blocker.write_text("not a directory")
-    rec = BootRecord(blocker / "state", lambda: "boot-A")
     with caplog.at_level(logging.WARNING):
-        assert rec.consume().decide() == BootDecision("power_on", "first_boot")
-        assert rec.mark_clean_shutdown() is False
+        assert boot(blocker / "state", "boot-A") == BootDecision("unknown", "record_unreadable")
+        assert BootRecord(blocker / "state").mark_clean_shutdown() is False
+    assert any("印の有無を読めない" in r.message for r in caplog.records)
     assert any("書けない" in r.message for r in caplog.records)
 
 
 def test_read_os_boot_id_on_this_platform() -> None:
-    """Linux・macOS では OS の boot_id（の文字列）が取れ、同じ起動のあいだは変わらない。"""
+    """Linux・macOS では OS の boot_id が取れ、同じ起動のあいだは変わらない。"""
     first = read_os_boot_id()
     assert first
     assert read_os_boot_id() == first

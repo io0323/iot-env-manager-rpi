@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from iotspec.clock import Clock, VirtualClock, format_ts
 from iotspec.envelope import EnvelopeBuilder, SeqCounter
+
+from envmgr.adapters.mqtt.link import NotConnectedError
 
 T0 = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
 """テストの基準時刻（UTC）。"""
@@ -92,10 +94,30 @@ async def wait_until(
         await asyncio.sleep(interval)
 
 
+async def wait_until_async(
+    predicate: Callable[[], Awaitable[bool]],
+    timeout: float = 10.0,  # noqa: ASYNC109 - wait_until と同じ
+    interval: float = 0.05,
+) -> None:
+    """await の要る条件（API の応答など）の wait_until。"""
+    deadline = time.monotonic() + timeout
+    while not await predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{timeout} 秒待っても条件が成り立たない")
+        await asyncio.sleep(interval)
+
+
 @dataclass
 class FakeLink:
-    """API テスト用の MqttLink の偽物（LinkStatus を満たす）。"""
+    """MqttLink の偽物（LinkStatus と EventLink を満たす）。発行したものは published に残す。"""
 
     connected: bool = True
     last_received_at: datetime | None = None
     boot_id: str = "1234abcd"
+    boot_sent: bool = True
+    published: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+
+    async def publish(self, kind: str, payload: Mapping[str, Any]) -> None:
+        if not self.connected:
+            raise NotConnectedError("MQTT につながっていない")
+        self.published.append((kind, dict(payload)))

@@ -5,8 +5,8 @@
 通常の起動と同じ順序（state(online) → BOOT）で接続し、下の表の操作を接続からの時刻で行う。
 SIGTERM・SIGINT を受けるまで動き続け、受けたら通常の停止（state(offline) → 切断）をする。
 
-P1 は 0秒の行（接続と BOOT）だけ。request の行は P3（手動・保持）と P4（スケジュール）で足す。
-状態ディレクトリは一時ディレクトリを使い、`app04 serve` の記録とロックに触れない。
+P1・P2 は 0秒の行（接続と BOOT）だけ。request の行は P3（手動・保持）と P4（スケジュール）で足す。
+状態ディレクトリと DB は一時ディレクトリに作り、`app04 serve` の記録・ロック・DB に触れない。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ __all__ = ["IMPLEMENTED_PHASE", "STEPS", "ScenarioStep", "run_contract_scenario"
 
 logger = logging.getLogger(__name__)
 
-IMPLEMENTED_PHASE = 1
+IMPLEMENTED_PHASE = 2
 """この版で実装済みのフェーズ。これより後のフェーズの行は飛ばす。"""
 
 Action = Callable[[Container], Awaitable[None]]

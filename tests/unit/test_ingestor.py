@@ -13,7 +13,7 @@ from iotspec.envelope import Envelope
 from iotspec.profile import PROFILE_DIR
 
 from envmgr.adapters.profiles import ProfileStore
-from envmgr.services.ingestor import COUNTER_NAMES, Ingestor, parse_topic
+from envmgr.services.ingestor import INGEST_COUNTER_NAMES, Ingestor, parse_topic
 from envmgr.services.registry import DeviceRegistry
 from tests.helpers import (
     SITE,
@@ -74,7 +74,7 @@ def test_parse_topic() -> None:
 
 
 def test_counters_start_at_zero(ingestor: Ingestor) -> None:
-    assert ingestor.snapshot_counts() == dict.fromkeys(COUNTER_NAMES, 0)
+    assert ingestor.snapshot_counts() == dict.fromkeys(INGEST_COUNTER_NAMES, 0)
 
 
 # ---------------------------------------------------------------- 1〜3：捨てるもの
@@ -86,8 +86,20 @@ def test_1_json_invalid(ingestor: Ingestor, clock: VirtualClock, payload: bytes)
     assert result.dropped == "json_invalid"
     assert ingestor.counts["json_invalid"] == 1
     assert other_counts(ingestor, "json_invalid") == dict.fromkeys(
-        set(COUNTER_NAMES) - {"json_invalid"}, 0
+        set(INGEST_COUNTER_NAMES) - {"json_invalid"}, 0
     )
+
+
+@pytest.mark.parametrize(
+    "number", ["NaN", "Infinity", "-Infinity", "1e999", "1" + "0" * 400, "9" * 5000]
+)
+def test_1_numbers_that_cannot_be_stored_are_json_invalid(
+    ingestor: Ingestor, clock: VirtualClock, number: str
+) -> None:
+    """1件の NaN などで、同じバッチのほかの計測値が書けなくなるのを防ぐ。"""
+    message = build(builder(CPP, clock), "telemetry", {"readings": [reading("temp_air", 12345.5)]})
+    payload = encode(message).replace(b"12345.5", number.encode())
+    assert ingestor.handle(topic(CPP, "telemetry"), payload, clock.now()).dropped == "json_invalid"
 
 
 def test_2_schema_invalid(ingestor: Ingestor, clock: VirtualClock) -> None:
@@ -135,7 +147,7 @@ def test_own_messages_are_not_judged(ingestor: Ingestor, clock: VirtualClock) ->
     """自分の電文（retain の state など）は判定の対象にしない。"""
     result = ingestor.handle(topic("app-01", "state"), b"anything", clock.now())
     assert result.own and not result.accepted
-    assert ingestor.snapshot_counts() == dict.fromkeys(COUNTER_NAMES, 0)
+    assert ingestor.snapshot_counts() == dict.fromkeys(INGEST_COUNTER_NAMES, 0)
 
 
 # ---------------------------------------------------------------- 4：offline の state
