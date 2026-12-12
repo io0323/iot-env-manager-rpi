@@ -60,6 +60,8 @@ class Progress:
     first_sent_at: datetime | None = None
     last_sent_at: datetime | None = None
     accepted_at: datetime | None = None
+    resend: bool = True
+    """偽なら再送せず、結果だけを期限まで待つ（終わった保持の更新。OQ-13）。"""
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,7 @@ def next_action(state: Progress, now: datetime) -> Action | None:
     deadline = state.first_sent_at + _NO_RESPONSE_AFTER
     if now >= deadline:
         return Fail("no_response")
-    if state.attempts > REQUEST_MAX_RETRIES:
+    if state.attempts > REQUEST_MAX_RETRIES or not state.resend:
         return Wait(deadline)
     due = state.last_sent_at + _RESPONSE_TIMEOUT
     return Send() if now >= due else Wait(min(due, deadline))

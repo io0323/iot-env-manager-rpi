@@ -8,11 +8,14 @@
 4. BootRecord を読み、reset_reason を決める（印は読んだら消す）
 5. boot_id を作り、EnvelopeBuilder と SeqCounter を用意する
 6. 保存済みの状態を読み戻して DbWriter を動かし、前回の起動で残った保持を ended、要求を failed
-   （どちらも restarted）にして、止まっていた間の集約を集計し直す（OQ-7）
+   （どちらも restarted）に、続いていた window を続きからにして、止まっていた間の集約を
+   集計し直す（OQ-7）
 7. 定期処理・RequestTracker・HoldManager を始めてから MqttLink を起動する
    （LWT → state(online) → BOOT → 購読）。受け取った電文をすぐ保存できるよう、書き手を先に動かす
+8. 最初の接続と購読のあとに ScheduleLoop を動かす。先に動かすと、停止中に過ぎて60秒以内に拾った
+   予定が、つながる前に failed（mqtt_disconnected）になってしまう
 
-停止：新しい要求の受付を止める → HoldManager → RequestTracker → 定期処理を止める →
+停止：新しい要求の受付を止める → ScheduleLoop → HoldManager → RequestTracker → 定期処理を止める →
 DbWriter の待ち行列を書き切る → 未通知の DATA_DROPPED があれば出す →
 state(offline、retain) を発行して切断（切断までに受けた電文も書き切る）→ 正常停止の印を書く →
 ロックを外す
@@ -60,6 +63,7 @@ from envmgr.services.maintenance import Maintenance
 from envmgr.services.ports import Repository
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.requests import RequestTracker
+from envmgr.services.schedules import ScheduleLoop
 from envmgr.services.writer import DbWriter
 
 __all__ = ["Container", "build_container", "package_version", "state_payload_factory"]
@@ -112,12 +116,14 @@ class Container:
     maintenance: Maintenance
     tracker: RequestTracker
     holds: HoldManager
+    schedules: ScheduleLoop
     accounts: Accounts
     started_at: datetime
     engines: tuple[AsyncEngine, ...] = ()
     lock: ProcessLock | None = None
     boot_record: BootRecord | None = None
     _running: bool = field(default=False, init=False)
+    _schedules_starting: asyncio.Task[None] | None = field(default=None, init=False)
 
     async def start(self) -> None:
         try:
@@ -130,6 +136,7 @@ class Container:
             now = self.clock.now()
             await self.holds.restore(now)
             await self.tracker.restore(now)
+            await self.schedules.restore(now)
         except BaseException:
             await self.writer.stop()
             await self._dispose()
@@ -144,7 +151,14 @@ class Container:
         self.holds.start()
         if isinstance(self.link, MqttLink):
             self.link.start()
+            self._schedules_starting = asyncio.create_task(self._start_schedules(self.link))
+        else:
+            self.schedules.start()
         self._running = True
+
+    async def _start_schedules(self, link: MqttLink) -> None:
+        await link.wait_ready()
+        self.schedules.start()
 
     async def _restore(self) -> None:
         """前回までに保存した機器の状態・最新値と、時刻ずれの記録の時刻を読み戻す。"""
@@ -166,6 +180,10 @@ class Container:
             return
         self._running = False
         self.tracker.close()
+        if self._schedules_starting is not None:
+            self._schedules_starting.cancel()
+            await asyncio.gather(self._schedules_starting, return_exceptions=True)
+        await self.schedules.stop()
         await self.holds.stop()
         await self.tracker.stop()
         self.maintenance.stop()
@@ -263,6 +281,9 @@ def build_container(
                 clock,
                 lease_s=hold_lease_s,
                 interval_s=hold_lease_s / LEASE_RENEW_DIVISOR,
+            ),
+            schedules=ScheduleLoop(
+                operations, repository, tracker, registry, clock, settings.tzinfo
             ),
             accounts=Accounts(repository, clock),
             engines=(write_engine, read_engine),

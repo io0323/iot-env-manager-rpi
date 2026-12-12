@@ -29,7 +29,12 @@ from envmgr.adapters.db.maintenance import (
     series_of,
 )
 from envmgr.adapters.db.models import Base
-from envmgr.adapters.db.operations import _add_hold, _add_request
+from envmgr.adapters.db.operations import (
+    _add_hold,
+    _add_renewal,
+    _add_request,
+    _add_run,
+)
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.adapters.db.time import to_ms
@@ -286,6 +291,8 @@ async def test_retention_boundaries(store: SqliteStore, write_engine: AsyncEngin
         "clock_skew_findings": ("detected_at", 365),
         "requests": ("created_at", 365),
         "holds": ("started_at", 365),
+        "schedule_runs": ("planned_at", 365),
+        "schedule_run_renewals": ("planned_at", 365),
     }
     assert expire_targets() == list(days)
     ms = timedelta(milliseconds=1)
@@ -308,6 +315,11 @@ async def test_retention_boundaries(store: SqliteStore, write_engine: AsyncEngin
             await _add_request(record, conn)
             hold = make_hold(now - 365 * DAY - offset)
             await _add_hold(hold, conn)
+            planned_at = to_ms(now - 365 * DAY - offset)
+            run = {"schedule_id": 1, "planned_at": planned_at, "action": {}, "result": "done"}
+            run_id = await _add_run(run, conn)
+            renewal = {"run_id": run_id, "planned_at": planned_at, "request_id": "r"}
+            await _add_renewal({**renewal, "result": "done"}, conn)
         for table in ("readings_1m", "readings_1h"):
             for offset in (timedelta(0), ms):
                 await conn.execute(

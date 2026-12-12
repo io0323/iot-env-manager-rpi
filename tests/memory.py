@@ -1,5 +1,6 @@
-"""インメモリの repository（単体テスト用）。Repository・BatchStore・OperationStore を満たす。
+"""インメモリの repository（単体テスト用）。
 
+Repository・BatchStore・OperationStore・ScheduleStore を満たす。
 SQLite の実装と同じ振る舞いをすることは tests/db/test_repository.py で両方に同じテストを掛けて
 確かめる。
 """
@@ -17,6 +18,7 @@ from envmgr.domain.access import Identity
 from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
 from envmgr.domain.requests import GATEWAY_TIMEOUT, RequestStatus
+from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.domain.stats import Resolution, Summary
 from envmgr.services.ports import DbOp
 from envmgr.services.records import (
@@ -31,6 +33,8 @@ from envmgr.services.records import (
     ReadingRecord,
     Record,
     RequestRecord,
+    ScheduleRecord,
+    ScheduleRunRecord,
     UserRecord,
 )
 
@@ -48,6 +52,11 @@ class MemoryRepository:
         self.users: dict[str, UserRecord] = {}
         self.requests_by_id: dict[str, RequestRecord] = {}
         self.holds_by_id: dict[int, HoldRecord] = {}
+        self.schedules_by_id: dict[int, ScheduleRecord] = {}
+        self.last_schedule_id = 0
+        self.runs_by_id: dict[int, ScheduleRunRecord] = {}
+        self.renewals: dict[tuple[int, datetime], tuple[str, RunResult]] = {}
+        """(run_id, planned_at) → (request_id, result)。"""
         self.batches: list[list[Record]] = []
         """write_batch に成功した呼び出しの中身。"""
         self.failures: list[Exception] = []
@@ -228,6 +237,35 @@ class MemoryRepository:
             if status in (None, h.status) and (before is None or (h.started_at, h.id) < before)
         ][:limit]
 
+    async def schedules(self) -> list[ScheduleRecord]:
+        return [self.schedules_by_id[k] for k in sorted(self.schedules_by_id)]
+
+    async def schedule(self, schedule_id: int) -> ScheduleRecord | None:
+        return self.schedules_by_id.get(schedule_id)
+
+    async def schedule_runs(
+        self, schedule_id: int, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[ScheduleRunRecord]:
+        def counted(run: ScheduleRunRecord) -> ScheduleRunRecord:
+            results = [r for (run_id, _), (_, r) in self.renewals.items() if run_id == run.id]
+            failed = sum(r in ("failed", "rejected") for r in results)
+            return replace(run, renewals=len(results), renewals_failed=failed)
+
+        rows = sorted(self.runs_by_id.values(), key=lambda r: (r.planned_at, r.id), reverse=True)
+        return [
+            counted(r)
+            for r in rows
+            if r.schedule_id == schedule_id and (before is None or (r.planned_at, r.id) < before)
+        ][:limit]
+
+    async def open_schedule_runs(self) -> list[ScheduleRunRecord]:
+        rows = [r for r in self.runs_by_id.values() if r.ends_at and r.ended_at is None]
+        return sorted(rows, key=lambda r: (r.planned_at, r.id))
+
+    async def last_planned(self) -> dict[int, datetime]:
+        rows = sorted(self.runs_by_id.values(), key=lambda r: r.planned_at)
+        return {r.schedule_id: r.planned_at for r in rows}
+
     async def token(self, token_hash: str) -> Identity | None:
         return self.tokens.get(token_hash)
 
@@ -288,3 +326,79 @@ class MemoryRepository:
         for hold_id in active:
             await self.end_hold(hold_id, "restarted", at)
         return len(active)
+
+    # ------------------------------------------------------------ ScheduleStore
+
+    async def add_schedule(self, definition: Definition, at: datetime) -> ScheduleRecord:
+        self._fail_if_told()
+        self.last_schedule_id += 1  # 消した ID は使い回さない
+        record = ScheduleRecord(self.last_schedule_id, definition, at)
+        self.schedules_by_id[record.id] = record
+        return record
+
+    async def save_schedule(self, record: ScheduleRecord) -> None:
+        self.schedules_by_id[record.id] = record
+
+    async def delete_schedule(self, schedule_id: int) -> None:
+        del self.schedules_by_id[schedule_id]
+
+    async def add_run(
+        self,
+        *,
+        schedule_id: int,
+        planned_at: datetime,
+        action: Action,
+        result: RunResult,
+        request_id: str | None = None,
+        detail: RunDetail | None = None,
+        ends_at: datetime | None = None,
+    ) -> ScheduleRunRecord | None:
+        self._fail_if_told()
+        keys = {(r.schedule_id, r.planned_at) for r in self.runs_by_id.values()}
+        if (schedule_id, planned_at) in keys:
+            return None
+        run = ScheduleRunRecord(
+            len(self.runs_by_id) + 1,
+            schedule_id,
+            planned_at,
+            action,
+            result,
+            request_id,
+            detail,
+            ends_at,
+        )
+        self.runs_by_id[run.id] = run
+        return run
+
+    async def set_run_result(
+        self, run_id: int, result: RunResult, detail: RunDetail | None
+    ) -> None:
+        self.runs_by_id[run_id] = replace(self.runs_by_id[run_id], result=result, detail=detail)
+
+    async def skip_run(self, run_id: int, detail: RunDetail, at: datetime) -> None:
+        self.runs_by_id[run_id] = replace(
+            self.runs_by_id[run_id], result="skipped", detail=detail, request_id=None, ended_at=at
+        )
+
+    async def end_run(self, run_id: int, at: datetime) -> None:
+        self.runs_by_id[run_id] = replace(self.runs_by_id[run_id], ended_at=at)
+
+    async def add_renewal(self, run_id: int, planned_at: datetime, request_id: str) -> bool:
+        if (run_id, planned_at) in self.renewals:
+            return False
+        self.renewals[run_id, planned_at] = (request_id, "sent")
+        return True
+
+    async def set_renewal_result(
+        self, run_id: int, planned_at: datetime, result: RunResult
+    ) -> None:
+        request_id, _ = self.renewals[run_id, planned_at]
+        self.renewals[run_id, planned_at] = (request_id, result)
+
+    async def fail_unfinished_runs(self) -> None:
+        for run in list(self.runs_by_id.values()):
+            if run.result == "sent":
+                await self.set_run_result(run.id, "failed", "restarted")
+        for key, (request_id, result) in list(self.renewals.items()):
+            if result == "sent":
+                self.renewals[key] = (request_id, "failed")

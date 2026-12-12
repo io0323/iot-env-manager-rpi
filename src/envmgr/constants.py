@@ -91,6 +91,7 @@ RETENTION_EVENTS_DAYS: Final = 365
 RETENTION_CLOCK_SKEW_DAYS: Final = 365
 RETENTION_REQUESTS_DAYS: Final = 365
 RETENTION_HOLDS_DAYS: Final = 365
+RETENTION_SCHEDULE_RUNS_DAYS: Final = 365
 AGGREGATE_1M_AT_SECOND: Final = 5
 AGGREGATE_1H_AT_MINUTE: Final = 5
 RETENTION_AT_HOUR: Final = 3
@@ -122,6 +123,16 @@ HOLD_PRESETS_MIN: Final[tuple[int, ...]] = (15, 60)
 """画面で選ぶ保持時間（分）。ほかに「指定時刻まで」。"""
 CONTRACT_LEASE_S: Final = 9
 """契約シナリオだけの lease_s（第11章）。"""
+
+# --- スケジュール（第7章） ---
+SCHEDULE_LEASE_S: Final = 60
+"""window の lease_s。送り直しはこの3分の1（iotspec の LEASE_RENEW_DIVISOR）ごと。"""
+PULSE_DURATION_MAX_S: Final = 600
+PULSE_GRACE_S: Final = 60
+"""pulse を予定時刻からこの秒数以内に拾えば実行し、過ぎていたら skipped（missed）にする。"""
+SCHEDULE_NAME_MAX: Final = 64
+SCHEDULE_SKIP_IF_MAX: Final = 1
+"""skip_if の条件の数。2つ以上の組み合わせ方（AND・OR）が決まるまで1つだけ受け付ける（OQ-16）。"""
 
 # --- 認証（第8章「認証と権限」） ---
 SESSION_SECRET_MIN_BYTES: Final = 32

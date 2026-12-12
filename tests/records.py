@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from envmgr.adapters.db.time import to_ms
+from envmgr.domain.schedules import DAYS, Action, Condition, Day, Definition, Trigger
 from envmgr.services.records import (
     ActuatorRecord,
     ClockSkewRecord,
@@ -120,3 +121,21 @@ def make_hold(started_at: datetime = T0) -> dict[str, Any]:
         "until": to_ms(started_at + timedelta(minutes=15)),
         "created_by": "user:io",
     }
+
+
+def pulse(at_: str = "12:01", days: tuple[Day, ...] = DAYS, **changes: Any) -> Definition:
+    """mcu-cpp-01 の pump を20秒動かす。既定は T0（土曜 12:00 JST）の1分後。"""
+    action = Action(CPP, "pump", 1000, 20)
+    definition = Definition("給水", True, "pulse", Trigger(days, time.fromisoformat(at_)), action)
+    return replace(definition, **changes)
+
+
+def window(
+    start: str = "12:01", end: str = "12:03", days: tuple[Day, ...] = DAYS, **changes: Any
+) -> Definition:
+    trigger = Trigger(days, time.fromisoformat(start), time.fromisoformat(end))
+    definition = Definition("照明", True, "window", trigger, Action(CPP, "led_grow", 700))
+    return replace(definition, **changes)
+
+
+WET = Condition(CPP, "soil", ">=", 60)

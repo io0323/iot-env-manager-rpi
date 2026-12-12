@@ -1,14 +1,14 @@
-"""SQLAlchemy のモデル（詳細設計 第5章「テーブル」のうち P3 までに使うもの）。
+"""SQLAlchemy のモデル（詳細設計 第5章「テーブル」のうち P4 までに使うもの）。
 
 時刻の列はすべて UTC の Unix ミリ秒（INTEGER）。変換は adapters/db/time.py で行う。
-schedules ほかは後のフェーズの移行で足す。
+通知とレポートは P5 の移行で足す。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, Float, Index, Integer, String
+from sqlalchemy import JSON, CheckConstraint, Float, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 __all__ = [
@@ -24,6 +24,9 @@ __all__ = [
     "Reading1m",
     "ReadingRaw",
     "Request",
+    "Schedule",
+    "ScheduleRun",
+    "ScheduleRunRenewal",
     "User",
 ]
 
@@ -224,6 +227,72 @@ class Hold(Base):
     end_reason: Mapped[str | None]
     ended_at: Mapped[int | None]
     created_by: Mapped[str]
+
+
+class Schedule(Base):
+    """スケジュール（第7章）。消した ID を使い回すと、前の予定と request_id・履歴が重なるので
+    AUTOINCREMENT にする。
+    """
+
+    __tablename__ = "schedules"
+    __table_args__ = (
+        CheckConstraint("mode IN ('pulse', 'window')", name="ck_schedules_mode"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    enabled: Mapped[bool]
+    mode: Mapped[str]
+    trigger: Mapped[dict[str, Any]] = mapped_column(JSON)
+    action: Mapped[dict[str, Any]] = mapped_column(JSON)
+    skip_if: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    updated_at: Mapped[int]
+
+
+class ScheduleRun(Base):
+    """予定1回の実行。action・ends_at・ended_at は、設計書の「主な列」に足したもの
+    （編集のあとに再起動しても、続いている window を元の内容で続けるため）。
+    """
+
+    __tablename__ = "schedule_runs"
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "planned_at", name="uq_schedule_runs_planned"),
+        CheckConstraint(
+            "result IN ('sent', 'done', 'failed', 'rejected', 'skipped', 'resumed')",
+            name="ck_schedule_runs_result",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    schedule_id: Mapped[int]
+    planned_at: Mapped[int]
+    result: Mapped[str]
+    request_id: Mapped[str | None]
+    detail: Mapped[str | None]
+    action: Mapped[dict[str, Any]] = mapped_column(JSON)
+    ends_at: Mapped[int | None]
+    """window の終わりの予定時刻。pulse は None。"""
+    ended_at: Mapped[int | None]
+    """window を終えた時刻（時間切れ・無効化・削除・見送り）。続いていれば None。"""
+
+
+class ScheduleRunRenewal(Base):
+    """window の送り直し（k ≥ 1）。"""
+
+    __tablename__ = "schedule_run_renewals"
+    __table_args__ = (
+        CheckConstraint(
+            "result IN ('sent', 'done', 'failed', 'rejected')",
+            name="ck_schedule_run_renewals_result",
+        ),
+        _CLUSTERED,
+    )
+
+    run_id: Mapped[int] = mapped_column(primary_key=True)
+    planned_at: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[str]
+    result: Mapped[str]
 
 
 class User(Base):

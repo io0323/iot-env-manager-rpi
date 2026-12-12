@@ -25,17 +25,28 @@ from envmgr.domain.access import allows
 from envmgr.domain.requests import TERMINAL
 from envmgr.lifecycle import Container
 from envmgr.services.approval import EMERGENCY, NotEmergencyError, approve_normal, system_mode
-from envmgr.services.holds import HoldUntilError
+from envmgr.services.holds import HoldActiveError, HoldUntilError
 from envmgr.services.outputs import Output, list_outputs
 from envmgr.services.records import RequestRecord
 from envmgr.services.registry import ActuatorOutput
 from envmgr.services.requests import Command, NotAcceptingError, RequestInvalidError
 from envmgr.web.auth import PageUser, container_of, require_page_role
-from envmgr.web.charts import MAX_SERIES, RANGES, available_series, chart_data
+from envmgr.web.charts import MAX_SERIES, RANGES, available_series, chart_data, sparklines
 from envmgr.web.problems import ProblemError
 from envmgr.web.views import render
 
-__all__ = ["control_context", "dashboard_context", "install_form_errors", "output_views", "router"]
+__all__ = [
+    "STOPPING_TEXT",
+    "ContainerDep",
+    "OperatorPage",
+    "ViewerPage",
+    "control_context",
+    "dashboard_context",
+    "form_error",
+    "install_form_errors",
+    "output_views",
+    "router",
+]
 
 router = APIRouter(prefix="/partials", include_in_schema=False, default_response_class=HTMLResponse)
 
@@ -48,6 +59,7 @@ ActuatorId = Annotated[str, Path(max_length=64)]
 STOP_POLLING: Final = 286
 """htmx がポーリングを止める状態コード。"""
 STOPPING_TEXT: Final = "停止中のため、新しい要求を受け付けられません"
+HOLD_ACTIVE_TEXT: Final = "保持中のため「単発」は使えません。先に「解除」してください"
 
 
 # ---------------------------------------------------------------- 共通の帯
@@ -107,6 +119,12 @@ async def dashboard(request: Request, container: ContainerDep, _: ViewerPage) ->
     return render(request, "partials/dashboard.html", **await dashboard_context(container))
 
 
+@router.get("/sparklines")
+async def sparklines_data(container: ContainerDep, _: ViewerPage) -> Response:
+    """最新値カードの小グラフのデータ。5秒ごとの部分とは別に、画面の JS が取る。"""
+    return JSONResponse(await sparklines(container))
+
+
 # ---------------------------------------------------------------- グラフ
 
 
@@ -150,6 +168,11 @@ class OutputView:
     output: Output
     blocked: str | None
     """ボタンを無効にする理由。None なら操作できる。"""
+
+    @property
+    def once_blocked(self) -> str | None:
+        """「単発」を無効にする理由。保持中の出力には送れない（OQ-14）。"""
+        return self.blocked or (None if self.output.hold is None else HOLD_ACTIVE_TEXT)
 
     @property
     def key(self) -> str:
@@ -232,7 +255,7 @@ def _request_fragment(request: Request, container: Container, record: RequestRec
     )
 
 
-def _error(request: Request, message: str, status: int = 422) -> Response:
+def form_error(request: Request, message: str, status: int = 422) -> Response:
     """フォームの誤り。htmx は 422・409・503 の中身も差し込む（layout.html の htmx-config）。"""
     return render(request, "partials/error.html", status_code=status, message=message)
 
@@ -253,7 +276,7 @@ def install_form_errors(app: FastAPI) -> None:
             response: Response = await problem_details(request, exc)
             return response
         fields = [names.get(str(e["loc"][-1]), str(e["loc"][-1])) for e in exc.errors()]
-        return _error(request, f"入力に誤りがあります：{'、'.join(dict.fromkeys(fields))}")
+        return form_error(request, f"入力に誤りがあります：{'、'.join(dict.fromkeys(fields))}")
 
 
 @router.get("/requests/{request_id}")
@@ -273,13 +296,13 @@ async def _submit(
     request: Request, container: Container, user: PageUser, command: Command
 ) -> Response:
     try:
-        record = await container.tracker.submit(
-            command, origin="manual", created_by=user.identity.label
-        )
+        record = await container.holds.submit_manual(command, user.identity.label)
     except RequestInvalidError as exc:
-        return _error(request, f"入力に誤りがあります：{exc}")
+        return form_error(request, f"入力に誤りがあります：{exc}")
+    except HoldActiveError:
+        return form_error(request, HOLD_ACTIVE_TEXT, 409)
     except NotAcceptingError:
-        return _error(request, STOPPING_TEXT, 503)
+        return form_error(request, STOPPING_TEXT, 503)
     return _request_fragment(request, container, record)
 
 
@@ -324,11 +347,11 @@ async def hold(
         try:
             end = _parse_local(until, container)
         except ValueError:
-            return _error(request, "保持の終わりの時刻を入れてください")
+            return form_error(request, "保持の終わりの時刻を入れてください")
     elif duration in {str(m) for m in HOLD_PRESETS_MIN}:
         end = container.clock.now() + timedelta(minutes=int(duration))
     else:
-        return _error(request, "保持時間を選んでください")
+        return form_error(request, "保持時間を選んでください")
     try:
         _, record = await container.holds.start_hold(
             target=device_id,
@@ -338,11 +361,11 @@ async def hold(
             created_by=user.identity.label,
         )
     except HoldUntilError as exc:
-        return _error(request, f"保持の終わりの時刻に誤りがあります：{exc}")
+        return form_error(request, f"保持の終わりの時刻に誤りがあります：{exc}")
     except RequestInvalidError as exc:
-        return _error(request, f"入力に誤りがあります：{exc}")
+        return form_error(request, f"入力に誤りがあります：{exc}")
     except NotAcceptingError:
-        return _error(request, STOPPING_TEXT, 503)
+        return form_error(request, STOPPING_TEXT, 503)
     return _request_fragment(request, container, record)
 
 
@@ -360,7 +383,7 @@ async def release(
         try:
             record = await container.holds.release(active.id, user.identity.label)
         except NotAcceptingError:
-            return _error(request, STOPPING_TEXT, 503)
+            return form_error(request, STOPPING_TEXT, 503)
         if record is not None:
             return _request_fragment(request, container, record)
     return await _submit(
@@ -373,7 +396,7 @@ async def approve(request: Request, container: ContainerDep, user: OperatorPage)
     try:
         record = await approve_normal(container.registry, container.tracker, user.identity.label)
     except NotEmergencyError:
-        return _error(request, "いまは EMERGENCY ではありません", 409)
+        return form_error(request, "いまは EMERGENCY ではありません", 409)
     except NotAcceptingError:
-        return _error(request, STOPPING_TEXT, 503)
+        return form_error(request, STOPPING_TEXT, 503)
     return _request_fragment(request, container, record)

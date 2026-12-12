@@ -1,0 +1,64 @@
+{% set d = form.definition %}
+{% set window = d is not none and d.mode == "window" %}
+{% set days = d.trigger.days if d else texts.WEEKDAYS %}
+{% set skip = d.skip_if[0] if d and d.skip_if else none %}
+<form id="schedule-form" class="schedule" hx-post="{{ form.path }}" hx-target="#schedule-result">
+  <div class="inputs">
+    <label>名前 <input type="text" name="name" maxlength="{{ name_max }}" value="{{ d.name if d else '' }}" required></label>
+    <label>出力先
+      <select name="output" required>
+        {% for id in form.outputs %}
+        <option value="{{ id }}"{% if d and id == d.action.target ~ "/" ~ d.action.actuator %} selected{% endif %}>{{ id | replace("/", " ") }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>出力（%） <input type="number" name="percent" min="0" max="100" step="0.1" value="{{ '%g' | format(d.action.level / 10) if d else 100 }}" required></label>
+  </div>
+  <fieldset>
+    <legend>いつ</legend>
+    <div class="checks">
+      <label><input type="radio" name="mode" value="pulse"{% if not window %} checked{% endif %}>単発（決まった時刻に、秒数だけ動かす）</label>
+      <label><input type="radio" name="mode" value="window"{% if window %} checked{% endif %}>区間（開始から終了まで保つ）</label>
+    </div>
+    <div class="checks">
+      {% for day, label in texts.WEEKDAYS.items() %}
+      <label><input type="checkbox" name="days" value="{{ day }}"{% if day in days %} checked{% endif %}>{{ label }}</label>
+      {% endfor %}
+    </div>
+    <div class="inputs for-pulse">
+      <label>時刻 <input type="time" name="at" value="{{ '' if window or not d else d.trigger.start.strftime('%H:%M') }}"></label>
+      <label>動かす秒数（{{ seconds_min }}〜{{ seconds_max }}） <input type="number" name="seconds" value="{{ d.action.duration_s if d and not window else 20 }}"></label>
+    </div>
+    <div class="inputs for-window">
+      <label>開始 <input type="time" name="start" value="{{ d.trigger.start.strftime('%H:%M') if window else '' }}"></label>
+      <label>終了 <input type="time" name="end" value="{{ d.trigger.end.strftime('%H:%M') if window else '' }}"></label>
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>見送りの条件</legend>
+    <div class="inputs">
+      <label>計測値
+        <select name="skip_series">
+          <option value="">なし</option>
+          {% for id in form.series %}
+          <option value="{{ id }}"{% if skip and id == skip.device ~ "/" ~ skip.channel %} selected{% endif %}>{{ id | replace("/", " ") }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>値 <input type="number" name="skip_value" step="any" value="{{ '%g' | format(skip.value) if skip else '' }}"></label>
+      <label>比べ方
+        <select name="skip_op">
+          {% for op, label in texts.OPERATOR.items() %}
+          <option value="{{ op }}"{% if skip and skip.op == op %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <p class="sub">実行する直前の最新値で判定します。値が古い・故障・不明のときは見送りません。</p>
+  </fieldset>
+  <div class="row">
+    <label class="check"><input type="checkbox" name="enabled" value="1"{% if not d or d.enabled %} checked{% endif %}>有効</label>
+    <button type="submit"{% if not form.outputs %} disabled title="出力を持つ機器の state をまだ受けていません"{% endif %}>{{ form.submit }}</button>
+  </div>
+</form>
+<div id="schedule-result" aria-live="polite"></div>
