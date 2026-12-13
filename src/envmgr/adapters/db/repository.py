@@ -19,7 +19,9 @@ from envmgr.adapters.db.models import (
     Hold,
     LatestActuator,
     LatestReading,
+    Notification,
     ReadingRaw,
+    Report,
     Request,
     Schedule,
     ScheduleRun,
@@ -41,11 +43,14 @@ from envmgr.services.records import (
     DeviceRecord,
     EventRecord,
     HoldRecord,
+    NotificationRecord,
     RawPoint,
     ReadingRecord,
+    ReportRecord,
     RequestRecord,
     ScheduleRecord,
     ScheduleRunRecord,
+    TokenRecord,
     UserRecord,
 )
 
@@ -386,6 +391,48 @@ class SqliteRepository:
         rows = await self._all(select(t.schedule_id, func.max(covered)).group_by(t.schedule_id))
         return {schedule_id: from_ms(at) for schedule_id, at in rows}
 
+    async def notifications(
+        self, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[NotificationRecord]:
+        t = Notification
+        statement = select(t.__table__).order_by(t.created_at.desc(), t.id.desc()).limit(limit)
+        if before is not None:
+            statement = statement.where(tuple_(t.created_at, t.id) < (to_ms(before[0]), before[1]))
+        return [_notification(r) for r in await self._all(statement)]
+
+    async def last_notifications(self) -> list[NotificationRecord]:
+        t = Notification
+        last = (
+            select(func.max(t.id))
+            .where(t.kind.in_(("alert", "recovery")))
+            .group_by(t.dedupe_key, t.channel, t.kind)
+        )
+        statement = select(t.__table__).where(t.id.in_(last)).order_by(t.id)
+        return [_notification(r) for r in await self._all(statement)]
+
+    async def pending_notifications(self) -> list[NotificationRecord]:
+        t = Notification
+        statement = select(t.__table__).where(t.status == "pending").order_by(t.id)
+        return [_notification(r) for r in await self._all(statement)]
+
+    async def reports(
+        self, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[ReportRecord]:
+        t = Report
+        statement = select(t.__table__).order_by(t.period_end.desc(), t.id.desc()).limit(limit)
+        if before is not None:
+            statement = statement.where(tuple_(t.period_end, t.id) < (to_ms(before[0]), before[1]))
+        return [_report(r) for r in await self._all(statement)]
+
+    async def report(self, report_id: int) -> ReportRecord | None:
+        rows = await self._all(select(Report.__table__).where(Report.id == report_id))
+        return _report(rows[0]) if rows else None
+
+    async def tokens(self) -> list[TokenRecord]:
+        t = ApiToken
+        rows = await self._all(select(t.id, t.name, t.role, t.created_at).order_by(t.id))
+        return [TokenRecord(r.id, r.name, as_role(r.role), from_ms(r.created_at)) for r in rows]
+
     async def token(self, token_hash: str) -> Identity | None:
         rows = await self._all(
             select(ApiToken.name, ApiToken.role).where(ApiToken.token_hash == token_hash)
@@ -397,6 +444,32 @@ class SqliteRepository:
             select(User.name, User.role, User.password_hash).where(User.name == name)
         )
         return UserRecord(rows[0][0], as_role(rows[0][1]), rows[0][2]) if rows else None
+
+
+def _notification(r: Any) -> NotificationRecord:
+    return NotificationRecord(
+        id=r.id,
+        channel=r.channel,
+        dedupe_key=r.dedupe_key,
+        kind=r.kind,
+        title=r.title,
+        body=r.body,
+        created_at=from_ms(r.created_at),
+        status=r.status,
+        attempts=r.attempts,
+        sent_at=from_ms(r.sent_at),
+    )
+
+
+def _report(r: Any) -> ReportRecord:
+    return ReportRecord(
+        id=r.id,
+        kind=r.kind,
+        period_start=from_ms(r.period_start),
+        period_end=from_ms(r.period_end),
+        path=r.path,
+        created_at=from_ms(r.created_at),
+    )
 
 
 def _request(r: Any) -> RequestRecord:

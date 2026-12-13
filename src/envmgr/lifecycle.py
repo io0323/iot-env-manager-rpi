@@ -45,6 +45,7 @@ from envmgr.adapters.db.operations import SqliteOperations
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.adapters.mqtt.link import LinkStatus, MqttLink
+from envmgr.adapters.notify import make_senders
 from envmgr.adapters.profiles import ProfileStore
 from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_os_boot_id
 from envmgr.adapters.system.process_lock import ProcessLock
@@ -63,6 +64,7 @@ from envmgr.services.accounts import Accounts
 from envmgr.services.holds import HoldManager
 from envmgr.services.ingestor import Ingestor
 from envmgr.services.maintenance import Maintenance
+from envmgr.services.notifier import Notifier
 from envmgr.services.ports import Repository
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.requests import RequestTracker
@@ -120,6 +122,7 @@ class Container:
     tracker: RequestTracker
     holds: HoldManager
     schedules: ScheduleLoop
+    notifier: Notifier
     accounts: Accounts
     analytics: AnalyticsReader
     started_at: datetime
@@ -140,6 +143,7 @@ class Container:
         self.writer.start()
         try:
             now = self.clock.now()
+            await self.notifier.restore(now)
             await self.holds.restore(now)
             await self.tracker.restore(now)
             await self.schedules.restore(now)
@@ -153,6 +157,7 @@ class Container:
             # 集約は欠けたままになるが、取り込みを始めることを優先する（DbWriter が再試行した後）
             logger.exception("起動時の集約の集計し直しに失敗した")
         self.maintenance.start()
+        self.notifier.start()
         self.tracker.start()
         self.holds.start()
         if isinstance(self.link, MqttLink):
@@ -194,6 +199,7 @@ class Container:
         await self.holds.stop()
         await self.tracker.stop()
         self.maintenance.stop()
+        await self.notifier.stop()
         await self.writer.stop()
         await self._report_remaining_drops()
         if isinstance(self.link, MqttLink):
@@ -270,6 +276,21 @@ def build_container(
         operations = SqliteOperations(writer)
         tracker = RequestTracker(operations, link, registry, clock)
         ingestor.ack_sink = tracker
+        notifier = Notifier(
+            operations, repository, registry, clock, settings.tzinfo, make_senders(settings)
+        )
+        ingestor.on_event = notifier.on_event
+        writer.on_failure = notifier.on_write_failed
+        holds = HoldManager(
+            operations,
+            tracker,
+            clock,
+            lease_s=hold_lease_s,
+            interval_s=hold_lease_s / LEASE_RENEW_DIVISOR,
+            on_abnormal_end=notifier.on_hold_ended,
+        )
+        # HoldManager より後に足す：保持の更新の失敗は「保持が途中で終わった」と知らせる
+        tracker.add_listener(notifier.on_request_finished)
         return Container(
             settings=settings,
             clock=clock,
@@ -283,13 +304,8 @@ def build_container(
             writer=writer,
             maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
             tracker=tracker,
-            holds=HoldManager(
-                operations,
-                tracker,
-                clock,
-                lease_s=hold_lease_s,
-                interval_s=hold_lease_s / LEASE_RENEW_DIVISOR,
-            ),
+            holds=holds,
+            notifier=notifier,
             schedules=ScheduleLoop(
                 operations, repository, tracker, registry, clock, settings.tzinfo
             ),

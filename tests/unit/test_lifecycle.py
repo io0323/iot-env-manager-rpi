@@ -25,10 +25,11 @@ from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import Settings, load_settings
 from envmgr.contract_scenario import STEPS, run_contract_scenario
 from envmgr.domain.boot import BootDecision
-from envmgr.lifecycle import build_container, package_version, state_payload_factory
+from envmgr.lifecycle import Container, build_container, package_version, state_payload_factory
 from tests.helpers import (
     SESSION_SECRET,
     T0,
+    FakeSender,
     build,
     builder,
     encode,
@@ -36,6 +37,7 @@ from tests.helpers import (
     state_payload,
     topic,
     virtual_clock,
+    wait_until,
     wait_until_async,
 )
 from tests.records import at, make_request, pulse, window
@@ -461,3 +463,39 @@ def test_contract_scenario_table() -> None:
     assert [s.at_s for s in STEPS] == [0, 1, 2, 3, 4]
     assert [s.at_s for s in STEPS if s.action is None] == [0]
     assert STEPS[0].checks == ("boot_after_online",)
+
+
+async def test_notifications_are_wired_and_survive_a_restart(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """event の受信から通知が出て、記録が残り、次の起動でも抑制と復旧が続く。"""
+    sender = FakeSender("discord")
+    monkeypatch.setattr("envmgr.lifecycle.make_senders", lambda settings: [sender])
+    clock = virtual_clock()
+    device = builder("mcu-cpp-01", clock)
+
+    def receive(container: Container, kind: str, payload: dict[str, Any]) -> None:
+        message = encode(build(device, kind, payload))
+        container.ingestor.handle(topic("mcu-cpp-01", kind), message, clock.now())
+
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    receive(container, "state", state_payload())
+    receive(container, "event", {"code": "SENSOR_FAULT", "severity": "warning"})
+    await wait_until(lambda: len(sender.sent) == 1)
+    container.writer.on_failure(3)
+    await wait_until(lambda: len(sender.sent) == 2)
+    await container.stop()
+
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    receive(container, "event", {"code": "SENSOR_FAULT", "severity": "warning"})
+    receive(container, "event", {"code": "SENSOR_RECOVERED", "severity": "info"})
+    await wait_until(lambda: len(sender.sent) == 3)
+    rows = await container.repository.notifications(limit=10)
+    await container.stop()
+    assert [(r.kind, r.dedupe_key, r.status) for r in reversed(rows)] == [
+        ("alert", "event:mcu-cpp-01:SENSOR_FAULT", "sent"),
+        ("alert", "db:write", "sent"),
+        ("recovery", "event:mcu-cpp-01:SENSOR_FAULT", "sent"),
+    ]

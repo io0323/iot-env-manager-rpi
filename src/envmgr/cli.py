@@ -158,10 +158,15 @@ def _contract_scenario() -> int:
             load_settings,
             state_dir=Path(directory, "state"),
             db_path=Path(directory, "app04.db"),
+            data_dir=Path(directory, "data"),
             session_secret=secrets.token_urlsafe(SESSION_SECRET_MIN_BYTES),  # 画面は動かさない
         )
         if isinstance(settings, int):
             return settings
+        # 契約テストの要求は失敗することがある。本物の送り先には知らせない
+        settings = settings.model_copy(
+            update={"notify_discord_url": None, "notify_smtp_host": None}
+        )
         upgrade(settings.db_path)
         container = _build(settings, hold_lease_s=CONTRACT_LEASE_S)
         if isinstance(container, int):

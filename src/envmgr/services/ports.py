@@ -8,9 +8,11 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from envmgr.domain.access import Identity
+from envmgr.domain.access import Identity, Role
 from envmgr.domain.holds import EndReason, HoldStatus
+from envmgr.domain.notify_rules import Channel
 from envmgr.domain.outages import Outage
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import RequestStatus
 from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.domain.stats import Resolution, Summary
@@ -23,16 +25,31 @@ from envmgr.services.records import (
     DeviceRecord,
     EventRecord,
     HoldRecord,
+    NotificationRecord,
     RawPoint,
     ReadingRecord,
     Record,
+    ReportRecord,
     RequestRecord,
     ScheduleRecord,
     ScheduleRunRecord,
+    TokenRecord,
     UserRecord,
 )
 
-__all__ = ["BatchStore", "DbOp", "OperationStore", "RecordSink", "Repository", "ScheduleStore"]
+__all__ = [
+    "BatchStore",
+    "DbOp",
+    "NotificationStore",
+    "OperationStore",
+    "RecordSink",
+    "ReportStore",
+    "Repository",
+    "ScheduleStore",
+    "SendError",
+    "Sender",
+    "TokenStore",
+]
 
 type DbOp[T] = Callable[[AsyncConnection], Awaitable[T]]
 """DbWriter.submit に渡す書き込み。1つのトランザクションの中で呼ばれる。"""
@@ -154,6 +171,30 @@ class Repository(Protocol):
         """
         ...
 
+    async def notifications(
+        self, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[NotificationRecord]:
+        """新しい順（created_at、id の降順）。"""
+        ...
+
+    async def last_notifications(self) -> list[NotificationRecord]:
+        """dedupe_key・送り先ごとの、最後の異常の通知と最後の復旧の通知。"""
+        ...
+
+    async def pending_notifications(self) -> list[NotificationRecord]: ...
+
+    async def reports(
+        self, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[ReportRecord]:
+        """新しい順（period_end、id の降順）。"""
+        ...
+
+    async def report(self, report_id: int) -> ReportRecord | None: ...
+
+    async def tokens(self) -> list[TokenRecord]:
+        """発行した順。"""
+        ...
+
     async def token(self, token_hash: str) -> Identity | None: ...
 
     async def user(self, name: str) -> UserRecord | None: ...
@@ -193,6 +234,51 @@ class OperationStore(Protocol):
     async def end_active_holds(self, at: datetime) -> int:
         """前回の起動で active のまま残った保持を ended（restarted）にする。"""
         ...
+
+
+class SendError(RuntimeError):
+    """通知を送れなかった。文言には秘密（Webhook の URL など）を入れない。"""
+
+
+class Sender(Protocol):
+    """通知の送り先1つ。送れなければ例外を送出する。"""
+
+    @property
+    def channel(self) -> Channel: ...
+
+    async def send(self, title: str, body: str) -> None: ...
+
+
+class NotificationStore(Protocol):
+    """通知の書き込み（DbWriter.submit を通す）。"""
+
+    async def add_notifications(self, records: Sequence[NotificationRecord]) -> list[int]:
+        """1トランザクションで足し、id を同じ順で返す。"""
+        ...
+
+    async def save_notification(self, record: NotificationRecord) -> None:
+        """status・attempts・sent_at を書き換える。"""
+        ...
+
+
+class ReportStore(Protocol):
+    async def save_report(
+        self,
+        *,
+        kind: ReportKind,
+        period_start: datetime,
+        period_end: datetime,
+        path: str,
+        created_at: datetime,
+    ) -> ReportRecord:
+        """同じ種類・期間の行があれば置き換える（id は変えない）。"""
+        ...
+
+
+class TokenStore(Protocol):
+    async def add_token(self, name: str, role: Role, token_hash: str, at: datetime) -> None: ...
+
+    async def delete_token(self, token_id: int) -> None: ...
 
 
 class ScheduleStore(Protocol):

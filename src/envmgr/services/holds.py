@@ -48,7 +48,7 @@ class _Active:
 
 
 def _ignore(hold: HoldRecord) -> None:
-    """異常終了の通知の既定（P5 の Notifier が入るまで何もしない）。"""
+    """異常終了の通知の既定（何もしない）。"""
 
 
 class HoldManager:
@@ -68,7 +68,7 @@ class HoldManager:
         self._lease_s = lease_s
         self._interval = timedelta(seconds=interval_s)
         self._on_abnormal_end = on_abnormal_end
-        """更新が rejected・failed で終わったときに呼ぶ（通知は P5）。"""
+        """更新が rejected・failed で終わったときに呼ぶ（Notifier）。"""
         self._active: dict[int, _Active] = {}
         self._lock = asyncio.Lock()
         """開始・解除・更新を1つずつ行う（解除の release より後に更新を送らないため）。"""

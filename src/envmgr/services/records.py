@@ -10,6 +10,8 @@ from iotspec.clock import format_ts
 
 from envmgr.domain.access import Role
 from envmgr.domain.holds import EndReason, HoldStatus
+from envmgr.domain.notify_rules import Channel, NotificationKind, NotificationStatus
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import FailureDetail, Origin, Progress, RequestStatus
 from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 
@@ -21,12 +23,15 @@ __all__ = [
     "DeviceRecord",
     "EventRecord",
     "HoldRecord",
+    "NotificationRecord",
     "RawPoint",
     "ReadingRecord",
     "Record",
+    "ReportRecord",
     "RequestRecord",
     "ScheduleRecord",
     "ScheduleRunRecord",
+    "TokenRecord",
     "UserRecord",
 ]
 
@@ -236,6 +241,45 @@ class ScheduleRunRecord:
     """window の送り直し（k ≥ 1）の件数。"""
     renewals_failed: int = 0
     """そのうち failed・rejected の件数。"""
+
+
+@dataclass(frozen=True)
+class NotificationRecord:
+    """通知1件の、送り先1つ分（notifications）。"""
+
+    id: int | None
+    """None は、まだ記録していないか、記録できなかったもの。"""
+    channel: Channel
+    dedupe_key: str
+    kind: NotificationKind
+    title: str
+    body: str
+    created_at: datetime
+    status: NotificationStatus = "pending"
+    attempts: int = 0
+    sent_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ReportRecord:
+    """作ったレポート（reports）。期間は [period_start, period_end)。"""
+
+    id: int
+    kind: ReportKind
+    period_start: datetime
+    period_end: datetime
+    path: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class TokenRecord:
+    """API トークン（api_tokens）。平文もハッシュも持たない。"""
+
+    id: int
+    name: str
+    role: Role
+    created_at: datetime
 
 
 @dataclass(frozen=True)

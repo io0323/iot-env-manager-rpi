@@ -77,6 +77,8 @@ class DeviceRecord:
     """更新停止と判定したチャネル。"""
     last_state_at: datetime | None = None
     last_seen_at: datetime | None = None
+    offline_since: datetime | None = None
+    """offline になってからの時刻。接続し直して同じ state を受け直しても変えない。"""
 
 
 class DeviceRegistry:
@@ -149,6 +151,7 @@ class DeviceRegistry:
             record.fw_version = row.fw_version
             record.last_state_at = row.last_state_at
             record.last_seen_at = row.last_seen_at
+            record.offline_since = row.last_state_at if row.status == "offline" else None
             self._apply_specs(record, row.channels, row.actuators)
         for r in readings:
             self._record(r.device_id).latest[r.channel] = LatestReading(
@@ -195,6 +198,10 @@ class DeviceRegistry:
         payload = envelope.payload
         record = self._record(envelope.device_id)
         record.state_status = str(payload["status"])
+        if record.state_status != "offline":
+            record.offline_since = None
+        elif record.offline_since is None:
+            record.offline_since = received_at
         record.boot_id = envelope.boot_id
         record.mode = str(payload["mode"])
         record.fw_version = str(payload["fw_version"])

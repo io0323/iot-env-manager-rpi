@@ -29,6 +29,7 @@ from envmgr.services.accounts import Accounts, hash_password
 from envmgr.services.holds import HoldManager
 from envmgr.services.ingestor import Ingestor
 from envmgr.services.maintenance import Maintenance
+from envmgr.services.notifier import Notifier
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.requests import RequestTracker
 from envmgr.services.schedules import ScheduleLoop
@@ -38,6 +39,7 @@ from tests.helpers import (
     SESSION_SECRET,
     T0,
     FakeLink,
+    FakeSender,
     build,
     builder,
     encode,
@@ -67,10 +69,16 @@ def link(clock: VirtualClock) -> FakeLink:
 
 
 @pytest.fixture
+def sender() -> FakeSender:
+    return FakeSender()
+
+
+@pytest.fixture
 def container(
     settings: Settings,
     clock: VirtualClock,
     link: FakeLink,
+    sender: FakeSender,
     store: SqliteStore,
     repository: SqliteRepository,
 ) -> Container:
@@ -78,6 +86,9 @@ def container(
     writer = DbWriter(store, clock)
     operations = SqliteOperations(writer)
     tracker = RequestTracker(operations, link, registry, clock)
+    notifier = Notifier(operations, repository, registry, clock, settings.tzinfo, [sender])
+    holds = HoldManager(operations, tracker, clock, on_abnormal_end=notifier.on_hold_ended)
+    tracker.add_listener(notifier.on_request_finished)
     return Container(
         settings=settings,
         clock=clock,
@@ -85,13 +96,16 @@ def container(
         boot=BootDecision("watchdog", "same_os_boot"),
         boot_id=link.boot_id,
         registry=registry,
-        ingestor=Ingestor(settings.site, registry, tracker, records=writer),
+        ingestor=Ingestor(
+            settings.site, registry, tracker, records=writer, on_event=notifier.on_event
+        ),
         link=link,
         repository=repository,
         writer=writer,
         maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
         tracker=tracker,
-        holds=HoldManager(operations, tracker, clock),
+        holds=holds,
+        notifier=notifier,
         schedules=ScheduleLoop(operations, repository, tracker, registry, clock, settings.tzinfo),
         accounts=Accounts(repository, clock),
         analytics=AnalyticsReader(settings.db_path, settings.tzinfo),
@@ -110,6 +124,7 @@ async def anonymous(settings: Settings, container: Container) -> AsyncIterator[h
     await container.schedules.settle()
     await container.holds.settle()
     await container.tracker.settle()
+    await container.notifier.stop()
     await container.writer.stop()
     container.analytics.close()
 
@@ -164,12 +179,14 @@ class Gateway:
         await self.container.schedules.tick(self.clock.now())
         await self.container.holds.tick(self.clock.now())
         await self.container.tracker.tick(self.clock.now())
+        await self.container.notifier.tick(self.clock.now())
         await self.settle()
 
     async def settle(self) -> None:
         await self.container.tracker.settle()
         await self.container.schedules.settle()
         await self.container.holds.settle()
+        await self.container.notifier.settle()
         await self.container.writer.submit(_nothing)
         while self.container.writer.pending:
             await self.container.writer._write_one_batch()

@@ -40,6 +40,8 @@ TABLES = {
     "schedule_runs",
     "schedule_run_renewals",
     "users",
+    "notifications",
+    "reports",
 }
 
 

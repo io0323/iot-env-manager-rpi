@@ -14,6 +14,7 @@ from iotspec.clock import Clock, VirtualClock, format_ts
 from iotspec.envelope import Envelope, EnvelopeBuilder, SeqCounter
 
 from envmgr.adapters.mqtt.link import NotConnectedError
+from envmgr.domain.notify_rules import Channel
 
 T0 = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
 """テストの基準時刻（UTC）。"""
@@ -139,3 +140,21 @@ class FakeLink:
     def requests(self) -> list[dict[str, Any]]:
         """発行した request の payload。"""
         return [p for kind, p in self.published if kind == "request"]
+
+
+@dataclass
+class FakeSender:
+    """通知の送り先の偽物。failures に入れた例外を、送信のたびに1つずつ送出する。"""
+
+    channel: Channel = "discord"
+    sent: list[tuple[str, str]] = field(default_factory=list)
+    failures: list[Exception] = field(default_factory=list)
+
+    async def send(self, title: str, body: str) -> None:
+        if self.failures:
+            raise self.failures.pop(0)
+        self.sent.append((title, body))
+
+    @property
+    def titles(self) -> list[str]:
+        return [title for title, _ in self.sent]

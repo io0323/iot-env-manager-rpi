@@ -96,6 +96,8 @@ RETENTION_CLOCK_SKEW_DAYS: Final = 365
 RETENTION_REQUESTS_DAYS: Final = 365
 RETENTION_HOLDS_DAYS: Final = 365
 RETENTION_SCHEDULE_RUNS_DAYS: Final = 365
+RETENTION_NOTIFICATIONS_DAYS: Final = 365
+RETENTION_REPORTS_DAYS: Final = 2 * 365
 AGGREGATE_1M_AT_SECOND: Final = 5
 AGGREGATE_1H_AT_MINUTE: Final = 5
 RETENTION_AT_HOUR: Final = 3
@@ -141,6 +143,28 @@ MISSED_WINDOW_DAYS: Final = 7
 SCHEDULE_NAME_MAX: Final = 64
 SCHEDULE_SKIP_IF_MAX: Final = 4
 """skip_if の条件の数。どれか1つが当てはまれば見送る（OQ-16）。"""
+
+# --- レポート（第9章「レポート」、D5） ---
+REPORT_AT_HOUR: Final = 6
+REPORT_CATCH_UP_DAYS: Final = 7
+"""作り損ねたレポートを、起動時に何日前の分まで作り直すか。"""
+REPORTS_DIR_NAME: Final = "reports"
+"""APP04_DATA_DIR の下の、レポートを置くディレクトリ。"""
+
+# --- 通知（第9章「通知」） ---
+NOTIFY_SUPPRESS_MIN: Final = 30
+"""同じ dedupe_key の通知を抑制する時間（分）。"""
+NOTIFY_OFFLINE_AFTER_S: Final = 5 * 60
+NOTIFY_RETRY_S: Final[tuple[int, ...]] = (10, 60, 300)
+"""送信に失敗したあと、次に送るまでの秒数。尽きたら failed にする。"""
+NOTIFY_CHECK_INTERVAL_S: Final = 5
+"""機器の状態（offline の継続・復旧）を見る間隔。stale の判定と同じ。"""
+NOTIFY_TIMEOUT_S: Final = 10.0
+"""送信1回の上限（OQ-23）。"""
+DISCORD_CONTENT_MAX: Final = 2000
+"""Discord の本文の上限（Webhook の仕様）。超える分は切る。"""
+NOTIFICATIONS_SHOWN: Final = 10
+"""/events に出す直近の通知の件数。"""
 
 # --- 認証（第8章「認証と権限」） ---
 SESSION_SECRET_MIN_BYTES: Final = 32

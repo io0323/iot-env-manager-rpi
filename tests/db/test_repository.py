@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Protocol
+from typing import Any, Protocol
 
 import pytest
 from sqlalchemy import text
@@ -18,9 +18,25 @@ from envmgr.adapters.db.store import SqliteStore, insert_token
 from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.domain.access import Identity, hash_token
 from envmgr.domain.outages import Outage
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.schedules import RunResult
-from envmgr.services.ports import BatchStore, OperationStore, Repository, ScheduleStore
-from envmgr.services.records import HoldRecord, ScheduleRecord, UserRecord
+from envmgr.services.ports import (
+    BatchStore,
+    NotificationStore,
+    OperationStore,
+    ReportStore,
+    Repository,
+    ScheduleStore,
+    TokenStore,
+)
+from envmgr.services.records import (
+    HoldRecord,
+    NotificationRecord,
+    ReportRecord,
+    ScheduleRecord,
+    TokenRecord,
+    UserRecord,
+)
 from envmgr.services.writer import DbWriter
 from tests.helpers import T0, virtual_clock
 from tests.memory import MemoryRepository
@@ -200,7 +216,7 @@ async def test_failed_batch_leaves_nothing(
 # ---------------------------------------------------------------- 要求・保持・ユーザー
 
 
-class Writes(OperationStore, ScheduleStore, Protocol):
+class Writes(OperationStore, ScheduleStore, NotificationStore, ReportStore, TokenStore, Protocol):
     """SqliteOperations と MemoryRepository が持つ書き込みのすべて。"""
 
 
@@ -400,3 +416,76 @@ async def test_events_can_leave_out_codes(db: Pair) -> None:
     await db.store.write_batch(rows)
     found = await db.repository.events(exclude_codes=("A", "B"), limit=2)
     assert [e.code for e in found] == ["BOOT"]
+
+
+# ---------------------------------------------------------------- 通知・レポート・トークン（P5）
+
+
+def make_notification(**changes: Any) -> NotificationRecord:
+    fields: dict[str, Any] = {
+        "id": None,
+        "channel": "discord",
+        "dedupe_key": "event:a:X",
+        "kind": "alert",
+        "title": "題名",
+        "body": "本文",
+        "created_at": T0,
+    }
+    return NotificationRecord(**{**fields, **changes})
+
+
+async def test_notifications(ops: Operations) -> None:
+    rows = [
+        make_notification(),
+        make_notification(channel="email"),
+        make_notification(kind="recovery", created_at=at(1)),
+        make_notification(created_at=at(2), status="off"),
+        make_notification(dedupe_key="test:discord", kind="test", created_at=at(3)),
+    ]
+    assert await ops.write.add_notifications(rows) == [1, 2, 3, 4, 5]
+    saved = [replace(r, id=i) for i, r in enumerate(rows, 1)]
+    page = await ops.read.notifications(limit=2)
+    assert page == [saved[4], saved[3]]
+    assert await ops.read.notifications(before=(T0, 2), limit=5) == [saved[0]]
+    # 抑制と復旧の判断に使うのは、キー・送り先・種類ごとの最後の1件
+    assert await ops.read.last_notifications() == saved[1:4]
+    sent = replace(saved[0], status="sent", attempts=2, sent_at=at(9))
+    await ops.write.save_notification(sent)
+    assert await ops.read.notifications(before=(T0, 2), limit=5) == [sent]
+    assert await ops.read.pending_notifications() == [saved[1], saved[2], saved[4]]
+
+
+async def test_reports(ops: Operations) -> None:
+    async def save(kind: ReportKind, start: int, end: int, path: str, at_s: int) -> ReportRecord:
+        return await ops.write.save_report(
+            kind=kind,
+            period_start=at(start),
+            period_end=at(end),
+            path=path,
+            created_at=at(at_s),
+        )
+
+    daily = await save("daily", 0, 10, "a", 11)
+    weekly = await save("weekly", 0, 20, "b", 21)
+    assert daily == ReportRecord(1, "daily", T0, at(10), "a", at(11))
+    assert await ops.read.reports(limit=10) == [weekly, daily]
+    assert await ops.read.reports(before=(at(20), weekly.id), limit=10) == [daily]
+    # 作り直しても番号は変わらない
+    again = await save("daily", 0, 10, "c", 30)
+    assert again == replace(daily, path="c", created_at=at(30))
+    assert await ops.read.report(daily.id) == again
+    assert await ops.read.report(99) is None
+
+
+async def test_tokens_are_listed_and_revoked(ops: Operations) -> None:
+    hashed = hash_token("plain")
+    await ops.write.add_token("端末", "operator", hashed, T0)
+    await ops.write.add_token("端末2", "viewer", hash_token("plain2"), at(1))
+    assert await ops.read.tokens() == [
+        TokenRecord(1, "端末", "operator", T0),
+        TokenRecord(2, "端末2", "viewer", at(1)),
+    ]
+    await ops.write.delete_token(1)
+    await ops.write.delete_token(99)
+    assert [t.id for t in await ops.read.tokens()] == [2]
+    assert await ops.read.token(hashed) is None

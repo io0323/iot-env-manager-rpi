@@ -5,35 +5,57 @@ failed は「実行を確認できませんでした」と書き、「実行さ�
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, tzinfo
 from typing import Final
 
 from envmgr.domain.requests import GATEWAY_TIMEOUT
 from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
 from envmgr.domain.stats import Comparison
 from envmgr.domain.thresholds import Exceeded, Threshold
-from envmgr.services.records import RequestRecord, ScheduleRunRecord
+from envmgr.services.records import (
+    EventRecord,
+    HoldRecord,
+    NotificationRecord,
+    ReportRecord,
+    RequestRecord,
+    ScheduleRunRecord,
+)
 
 __all__ = [
+    "CHANNEL",
     "DEVICE_STATUS",
     "END_REASON",
     "OPERATOR",
     "ORIGIN",
+    "REPORT_KIND",
     "REQUEST_STATUS",
     "RESOLUTION",
     "RUN_RESULT",
     "SCHEDULE_MODE",
+    "TEST_NOTICE",
     "WEEKDAYS",
     "comparison_text",
     "describe_action",
     "describe_condition",
     "describe_operation",
     "describe_trigger",
+    "event_alert",
     "exceeded_lines",
+    "hold_alert",
     "late_text",
+    "notification_status",
     "number",
+    "offline_alert",
+    "online_again",
     "reason_text",
+    "recovered_event",
+    "report_notice",
+    "report_title",
+    "request_alert",
     "result_text",
     "run_text",
+    "write_alert",
 ]
 
 DEVICE_STATUS: Final = {"online": "online", "offline": "offline", "unknown": "状態不明"}
@@ -196,3 +218,79 @@ def comparison_text(comparison: Comparison | None, unit: str) -> str:
         return "比べる値がありません"
     text = f"{comparison.diff:+.4g} {unit}"
     return text if comparison.rate is None else f"{text}（{comparison.rate:+.1%}）"
+
+
+# ---------------------------------------------------------------- レポートと通知
+# 文面は設計にない。仮のもの（OQ-23）
+
+REPORT_KIND: Final = {"daily": "日次レポート", "weekly": "週次レポート"}
+CHANNEL: Final = {"discord": "Discord", "email": "メール", "none": "送り先なし"}
+TEST_NOTICE: Final = ("テスト送信", "作品04（app-01）の通知のテストです。")
+
+
+def _time(value: datetime, zone: tzinfo) -> str:
+    return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _event_body(event: EventRecord, zone: tzinfo) -> str:
+    lines = [f"時刻：{_time(event.ts, zone)}"]
+    if event.channel is not None:
+        value = "" if event.value is None else f" = {event.value:g}"
+        lines.append(f"チャネル：{event.channel}{value}")
+    if event.message is not None:
+        lines.append(event.message)
+    if event.detail is not None:
+        lines.append(f"detail：{json.dumps(event.detail, ensure_ascii=False)}")
+    return "\n".join(lines)
+
+
+def event_alert(event: EventRecord, zone: tzinfo) -> tuple[str, str]:
+    return f"[{event.severity}] {event.device_id} {event.code}", _event_body(event, zone)
+
+
+def recovered_event(event: EventRecord, zone: tzinfo) -> tuple[str, str]:
+    return f"[復旧] {event.device_id} {event.code}", _event_body(event, zone)
+
+
+def offline_alert(device_id: str, since: datetime, zone: tzinfo) -> tuple[str, str]:
+    return f"{device_id} が offline です", f"{_time(since, zone)} から続いています。"
+
+
+def online_again(device_id: str, at: datetime, zone: tzinfo) -> tuple[str, str]:
+    return f"[復旧] {device_id} が online に戻りました", f"時刻：{_time(at, zone)}"
+
+
+def request_alert(record: RequestRecord) -> tuple[str, str]:
+    origin = ORIGIN[record.origin]
+    body = describe_operation(record) + (f"（{origin}）" if origin else "")
+    return "要求の実行を確認できませんでした", f"{body}\n{reason_text(record)}"
+
+
+def hold_alert(hold: HoldRecord) -> tuple[str, str]:
+    body = f"{hold.target} {hold.actuator_id} を {hold.level / 10:g}%"
+    return "保持が途中で終わりました", f"{body}\n{END_REASON[hold.end_reason or 'failed']}"
+
+
+def write_alert(records: int) -> tuple[str, str]:
+    return "DB に書き込めません", f"再試行しても書けず、{records}件の記録を捨てました。"
+
+
+def report_title(report: ReportRecord, zone: tzinfo) -> str:
+    """例：日次レポート 2026-12-11、週次レポート 2026-12-07 の週。"""
+    day = report.period_start.astimezone(zone).date()
+    return f"{REPORT_KIND[report.kind]} {day}" + (" の週" if report.kind == "weekly" else "")
+
+
+def report_notice(report: ReportRecord, zone: tzinfo) -> tuple[str, str]:
+    title = f"{report_title(report, zone)} を作りました"
+    return title, f"画面の /reports/{report.id} で見られます。"
+
+
+def notification_status(record: NotificationRecord) -> str:
+    if record.status == "sent":
+        return "送信済み"
+    if record.status == "off":
+        return "記録のみ"
+    if record.status == "failed":
+        return f"送れませんでした（{record.attempts}回）"
+    return "送信待ち" if record.attempts == 0 else f"再送待ち（{record.attempts}回失敗）"

@@ -38,6 +38,10 @@ class WriterStoppedError(RuntimeError):
     """停止した後の submit。"""
 
 
+def _ignore(records: int) -> None:
+    """on_failure の既定（何もしない）。"""
+
+
 class DbWriter:
     def __init__(
         self,
@@ -70,6 +74,8 @@ class DbWriter:
         self.failed_batches = 0
         """再試行しても書けなかったバッチの数。"""
         self.failed_records = 0
+        self.on_failure: Callable[[int], None] = _ignore
+        """バッチを捨てたときに、捨てた件数を渡す先（Notifier）。"""
 
     # ------------------------------------------------------------ 積む
 
@@ -162,6 +168,7 @@ class DbWriter:
             logger.exception(
                 "DB に書けず、%d 件を捨てた（再試行 %d 回）", len(batch), self._max_retries
             )
+            self.on_failure(len(batch))
 
     async def _with_retry[T](
         self, action: Callable[[], Awaitable[T]], retry_on: type[Exception]
