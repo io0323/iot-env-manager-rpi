@@ -130,7 +130,7 @@ def _build(settings: Settings, *, hold_lease_s: int = HOLD_LEASE_S) -> Container
     except LockHeldError as exc:
         logger.error("%s", exc)
         return EXIT_LOCKED
-    except MigrationError as exc:
+    except (MigrationError, ConfigError) as exc:
         logger.error("%s", exc)
         return EXIT_CONFIG_ERROR
 

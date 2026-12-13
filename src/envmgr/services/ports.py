@@ -14,6 +14,7 @@ from envmgr.domain.outages import Outage
 from envmgr.domain.requests import RequestStatus
 from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.domain.stats import Resolution, Summary
+from envmgr.domain.thresholds import Exceeded, ExceedResolution, Threshold
 from envmgr.services.records import (
     ActuatorRecord,
     BucketPoint,
@@ -75,6 +76,18 @@ class Repository(Protocol):
     async def summarize(
         self, device_id: str, channel: str, start: datetime, end: datetime, resolution: Resolution
     ) -> Summary: ...
+
+    async def exceeded(
+        self,
+        device_id: str,
+        channel: str,
+        start: datetime,
+        end: datetime,
+        resolution: ExceedResolution,
+        threshold: Threshold,
+    ) -> Exceeded:
+        """区間の平均がしきい値を超えた分数。値のない（fault だけの）区間は数えない。"""
+        ...
 
     async def events(
         self,

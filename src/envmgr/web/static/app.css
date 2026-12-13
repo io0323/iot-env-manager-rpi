@@ -47,6 +47,7 @@ nav a[aria-current] { color: var(--text); font-weight: bold; text-decoration: no
 table { border-collapse: collapse; width: 100%; background: var(--surface); font-size: .9rem; }
 caption { text-align: left; color: var(--sub); }
 th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+table.stats { min-width: 900px; }
 table.history { min-width: 760px; }
 td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 code { font-size: .85rem; overflow-wrap: anywhere; }
@@ -62,6 +63,8 @@ button.quiet { min-height: 0; border-color: var(--line); color: var(--text); }
 .inputs input, .inputs select { width: 100%; }
 /* 単発・区間の、選んでいないほうの欄を隠す */
 .schedule:has([value=window]:checked) .for-pulse, .schedule:has([value=pulse]:checked) .for-window { display: none; }
+/* 期間の始まり・終わりは「期間を指定」のときだけ見せる */
+.period:not(:has(option[value=custom]:checked)) .custom { display: none; }
 /* 見送りの条件は、使っている行と次の1行だけを見せる */
 .condition:has(option[value=""]:checked) + .condition:has(option[value=""]:checked) { display: none; }
 label.check { flex-direction: row; align-items: center; }

@@ -20,6 +20,7 @@ from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, grou
 from envmgr.domain.requests import GATEWAY_TIMEOUT, RequestStatus
 from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.domain.stats import Resolution, Summary
+from envmgr.domain.thresholds import BUCKET_MINUTES, Exceeded, ExceedResolution, Threshold
 from envmgr.services.ports import DbOp
 from envmgr.services.records import (
     ActuatorRecord,
@@ -168,6 +169,23 @@ class MemoryRepository:
             min=min((p.min for p in parts if p.min is not None), default=None),
             max=max((p.max for p in parts if p.max is not None), default=None),
             fault_count=sum(p.fault_count for p in parts),
+        )
+
+    async def exceeded(
+        self,
+        device_id: str,
+        channel: str,
+        start: datetime,
+        end: datetime,
+        resolution: ExceedResolution,
+        threshold: Threshold,
+    ) -> Exceeded:
+        rows = self._buckets(device_id, channel, start, end, resolution)
+        means = [s.mean for _, s in rows if s.mean is not None]
+        high, low, minutes = threshold.high, threshold.low, BUCKET_MINUTES[resolution]
+        return Exceeded(
+            None if high is None else minutes * sum(m > high for m in means),
+            None if low is None else minutes * sum(m < low for m in means),
         )
 
     async def events(

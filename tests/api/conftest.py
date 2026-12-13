@@ -15,6 +15,7 @@ from iotspec.clock import VirtualClock
 from iotspec.profile import PROFILE_DIR
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from envmgr.adapters.db.analytics import AnalyticsReader
 from envmgr.adapters.db.operations import SqliteOperations, insert_user
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore, insert_token
@@ -22,6 +23,7 @@ from envmgr.adapters.profiles import ProfileStore
 from envmgr.config import Settings, load_settings
 from envmgr.domain.access import ROLES, hash_token
 from envmgr.domain.boot import BootDecision
+from envmgr.domain.thresholds import Threshold
 from envmgr.lifecycle import Container
 from envmgr.services.accounts import Accounts, hash_password
 from envmgr.services.holds import HoldManager
@@ -92,6 +94,8 @@ def container(
         holds=HoldManager(operations, tracker, clock),
         schedules=ScheduleLoop(operations, repository, tracker, registry, clock, settings.tzinfo),
         accounts=Accounts(repository, clock),
+        analytics=AnalyticsReader(settings.db_path, settings.tzinfo),
+        thresholds={("mcu-cpp-01", "temp_air"): Threshold(30.0, 10.0)},
         started_at=clock.now(),
     )
 
@@ -107,6 +111,7 @@ async def anonymous(settings: Settings, container: Container) -> AsyncIterator[h
     await container.holds.settle()
     await container.tracker.settle()
     await container.writer.stop()
+    container.analytics.close()
 
 
 def bearer(role: str) -> dict[str, str]:

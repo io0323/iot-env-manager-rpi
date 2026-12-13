@@ -1,4 +1,4 @@
-"""画面の文言（詳細設計 第6章「画面での結果の表示」の表、OQ-15）。
+"""画面・レポート・通知の文言（詳細設計 第6章「画面での結果の表示」の表、OQ-15）。
 
 failed は「実行を確認できませんでした」と書き、「実行されなかった」とは書かない（共通仕様 #62）。
 """
@@ -9,6 +9,8 @@ from typing import Final
 
 from envmgr.domain.requests import GATEWAY_TIMEOUT
 from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
+from envmgr.domain.stats import Comparison
+from envmgr.domain.thresholds import Exceeded, Threshold
 from envmgr.services.records import RequestRecord, ScheduleRunRecord
 
 __all__ = [
@@ -17,14 +19,18 @@ __all__ = [
     "OPERATOR",
     "ORIGIN",
     "REQUEST_STATUS",
+    "RESOLUTION",
     "RUN_RESULT",
     "SCHEDULE_MODE",
     "WEEKDAYS",
+    "comparison_text",
     "describe_action",
     "describe_condition",
     "describe_operation",
     "describe_trigger",
+    "exceeded_lines",
     "late_text",
+    "number",
     "reason_text",
     "result_text",
     "run_text",
@@ -84,6 +90,7 @@ _SKIPPED: Final = {
     "skip_if": "見送りの条件に当てはまったため、送っていません",
     "missed": "予定の時刻を60秒より長く過ぎていたため、送っていません",
 }
+RESOLUTION: Final = {"raw": "生の値", "1m": "1分平均", "1h": "1時間平均"}
 OPERATOR: Final = {">=": "以上", "<=": "以下", ">": "より大きい", "<": "より小さい"}
 
 
@@ -161,3 +168,31 @@ def run_text(run: ScheduleRunRecord) -> str:
     if run.result == "failed":
         return f"実行を確認できませんでした（{_explain(run.detail)}）"
     return ""
+
+
+# ---------------------------------------------------------------- 分析
+
+
+def number(value: float | None) -> str:
+    """表に出す数値（有効数字5桁）。"""
+    return "—" if value is None else f"{value:.5g}"
+
+
+def exceeded_lines(threshold: Threshold | None, exceeded: Exceeded | None) -> list[str]:
+    """しきい値ごとの超過時間。しきい値がなければ空。"""
+    if threshold is None or exceeded is None:
+        return []
+    lines = []
+    if exceeded.high_min is not None:
+        lines.append(f"上限 {threshold.high:g} を超過：{exceeded.high_min}分")
+    if exceeded.low_min is not None:
+        lines.append(f"下限 {threshold.low:g} を下回り：{exceeded.low_min}分")
+    return lines
+
+
+def comparison_text(comparison: Comparison | None, unit: str) -> str:
+    """平均の差と変化率。"""
+    if comparison is None:
+        return "比べる値がありません"
+    text = f"{comparison.diff:+.4g} {unit}"
+    return text if comparison.rate is None else f"{text}（{comparison.rate:+.1%}）"

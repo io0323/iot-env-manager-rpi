@@ -63,6 +63,7 @@ PATHS = [
     "/api/v1/readings/latest",
     f"/api/v1/readings?{urlencode(SERIES)}",
     f"/api/v1/stats?{urlencode(SERIES)}",
+    f"/api/v1/readings/export?{urlencode(SERIES)}",
     "/api/v1/events",
     "/api/v1/openapi.json",
 ]

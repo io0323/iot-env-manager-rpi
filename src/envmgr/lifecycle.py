@@ -38,6 +38,7 @@ from iotspec.ids import new_boot_id
 from iotspec.profile import Profile
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from envmgr.adapters.db.analytics import AnalyticsReader
 from envmgr.adapters.db.engine import reader_engine, writer_engine
 from envmgr.adapters.db.migrate import check_migrated
 from envmgr.adapters.db.operations import SqliteOperations
@@ -47,6 +48,7 @@ from envmgr.adapters.mqtt.link import LinkStatus, MqttLink
 from envmgr.adapters.profiles import ProfileStore
 from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_os_boot_id
 from envmgr.adapters.system.process_lock import ProcessLock
+from envmgr.adapters.thresholds import load_thresholds
 from envmgr.config import Settings
 from envmgr.constants import (
     DEVICE_ID,
@@ -56,6 +58,7 @@ from envmgr.constants import (
     STATE_MODE,
 )
 from envmgr.domain.boot import BootDecision, decide_reset_reason
+from envmgr.domain.thresholds import Thresholds
 from envmgr.services.accounts import Accounts
 from envmgr.services.holds import HoldManager
 from envmgr.services.ingestor import Ingestor
@@ -118,7 +121,10 @@ class Container:
     holds: HoldManager
     schedules: ScheduleLoop
     accounts: Accounts
+    analytics: AnalyticsReader
     started_at: datetime
+    thresholds: Thresholds = field(default_factory=dict)
+    """表示用のしきい値（分析とレポート）。"""
     engines: tuple[AsyncEngine, ...] = ()
     lock: ProcessLock | None = None
     boot_record: BootRecord | None = None
@@ -173,6 +179,7 @@ class Container:
     async def _dispose(self) -> None:
         for engine in self.engines:
             await engine.dispose()
+        self.analytics.close()
 
     async def stop(self) -> None:
         """受付・保持・要求・定期処理 → 書き切る → DATA_DROPPED → 切断 → 正常停止の印 → ロック。"""
@@ -220,11 +227,12 @@ def build_container(
     hold_lease_s: int = HOLD_LEASE_S,
 ) -> Container:
     """ロックを取り、起動要因を決め、部品を組み立てる。ロックが取れなければ LockHeldError、
-    DB に未適用の移行があれば MigrationError。
+    DB に未適用の移行があれば MigrationError、しきい値のファイルに誤りがあれば ConfigError。
 
     hold_lease_s は保持の lease_s。更新はその3分の1ごと（契約シナリオだけ短くする）。
     """
     clock = clock if clock is not None else SystemClock()
+    thresholds = load_thresholds(settings.thresholds_file)
     lock = ProcessLock(settings.state_dir)
     lock.acquire()
     try:
@@ -286,6 +294,8 @@ def build_container(
                 operations, repository, tracker, registry, clock, settings.tzinfo
             ),
             accounts=Accounts(repository, clock),
+            analytics=AnalyticsReader(settings.db_path, settings.tzinfo),
+            thresholds=thresholds,
             engines=(write_engine, read_engine),
             started_at=clock.now(),
             lock=lock,

@@ -10,7 +10,7 @@ import pytest
 
 from envmgr.domain.schedules import Action, Condition
 from envmgr.services.records import ScheduleRunRecord
-from envmgr.web.texts import (
+from envmgr.texts import (
     describe_action,
     describe_condition,
     describe_trigger,

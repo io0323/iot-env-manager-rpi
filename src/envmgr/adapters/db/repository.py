@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Table, case, func, select, text, tuple_
+from sqlalchemy import Table, case, false, func, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -32,6 +32,7 @@ from envmgr.domain.holds import HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
 from envmgr.domain.schedules import Action, Condition, Definition, Trigger
 from envmgr.domain.stats import Resolution, Summary
+from envmgr.domain.thresholds import BUCKET_MINUTES, Exceeded, ExceedResolution, Threshold
 from envmgr.services.records import (
     ActuatorRecord,
     BucketPoint,
@@ -191,6 +192,36 @@ class SqliteRepository:
             )
         )
         return Summary(row[0] or 0, row[1] or 0.0, row[2] or 0.0, row[3], row[4], row[5] or 0)
+
+    async def exceeded(
+        self,
+        device_id: str,
+        channel: str,
+        start: datetime,
+        end: datetime,
+        resolution: ExceedResolution,
+        threshold: Threshold,
+    ) -> Exceeded:
+        c = _bucket_table(resolution).c
+        mean = c["sum"] / c["count"]
+        high, low = threshold.high, threshold.low
+        (row,) = await self._all(
+            select(
+                func.count().filter(false() if high is None else mean > high),
+                func.count().filter(false() if low is None else mean < low),
+            ).where(
+                c.device_id == device_id,
+                c.channel == channel,
+                c.bucket_ts >= to_ms(start),
+                c.bucket_ts < to_ms(end),
+                c["count"] > 0,
+            )
+        )
+        minutes = BUCKET_MINUTES[resolution]
+        return Exceeded(
+            None if high is None else row[0] * minutes,
+            None if low is None else row[1] * minutes,
+        )
 
     async def events(
         self,

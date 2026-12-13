@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+{% block title %}分析{% endblock %}
+{% block main %}
+<h1>分析</h1>
+<form method="get" action="/analytics" class="period">
+  <div class="row">
+    <label>期間
+      <select name="range">
+        {% for key, (label, _) in ranges.items() %}
+        <option value="{{ key }}"{% if key == selected.range %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+        <option value="custom"{% if selected.range == "custom" %} selected{% endif %}>期間を指定</option>
+      </select>
+    </label>
+    <label class="custom">始まり <input type="datetime-local" name="from" value="{{ selected.from }}"></label>
+    <label class="custom">終わり <input type="datetime-local" name="to" value="{{ selected.to }}"></label>
+    <button type="submit">表示</button>
+  </div>
+  <fieldset>
+    <legend>チャネル</legend>
+    <div class="checks">
+      {% for s in available %}
+      <label><input type="checkbox" name="series" value="{{ s.id }}"{% if s.id in chosen %} checked{% endif %}> {{ s.id }}（{{ s.unit }}）</label>
+      {% else %}
+      <p>まだ計測値を受けていません</p>
+      {% endfor %}
+    </div>
+  </fieldset>
+</form>
+{% if error %}<p class="notice warn" role="alert">{{ error }}</p>{% endif %}
+{% if rows %}
+<p>{{ local(period[0]) }} 〜 {{ local(period[1]) }}</p>
+<div class="scroll">
+  <table class="stats">
+    <caption>期間の統計（センサー故障の値を除く）</caption>
+    <thead>
+      <tr><th>チャネル</th><th>平均</th><th>最小</th><th>最大</th><th>標準偏差</th><th>件数</th><th>故障</th><th>しきい値超過時間</th><th>{{ comparison }}</th><th>書き出し</th></tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      {% set f = r.found %}
+      <tr>
+        <td>{{ r.key.id }}（{{ r.key.unit }}）<br><small>粒度：{{ texts.RESOLUTION[f.resolution] }}</small></td>
+        <td>{{ texts.number(f.summary.mean) }}</td>
+        <td>{{ texts.number(f.summary.min) }}</td>
+        <td>{{ texts.number(f.summary.max) }}</td>
+        <td>{{ texts.number(f.summary.stddev) }}</td>
+        <td>{{ f.summary.count }}</td>
+        <td>{{ f.summary.fault_count }}</td>
+        <td>{% for line in texts.exceeded_lines(f.threshold, f.exceeded) %}{{ line }}<br>{% else %}しきい値なし{% endfor %}</td>
+        <td>{{ texts.comparison_text(f.comparison, r.key.unit) }}<br><small>前の平均：{{ texts.number(f.previous.mean) }}</small></td>
+        <td><a href="{{ r.csv }}" download>CSV</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="sub">比べているのは、同じ長さの直前の期間（{{ local(rows[0].found.previous_start) }} 〜 {{ local(period[0]) }}）の平均です。</p>
+{% if rows[0].found.exceed_resolution == "1h" %}
+<p class="sub">1分ごとの平均は{{ minute_days }}日分だけ残るため、この期間のしきい値超過時間は1時間平均で数えています。</p>
+{% else %}
+<p class="sub">しきい値超過時間は、1分平均がしきい値を超えた分数です。</p>
+{% endif %}
+{% endif %}
+{% endblock %}
