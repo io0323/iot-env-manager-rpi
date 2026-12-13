@@ -21,6 +21,7 @@ from envmgr.web.routers import (
     operations,
     pages,
     partials,
+    report_pages,
     schedule_pages,
     schedules,
 )
@@ -65,6 +66,7 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
         partials,
         schedule_pages,
         analytics_pages,
+        report_pages,
     ):
         app.include_router(module.router)
     return app

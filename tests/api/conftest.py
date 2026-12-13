@@ -20,6 +20,7 @@ from envmgr.adapters.db.operations import SqliteOperations, insert_user
 from envmgr.adapters.db.repository import SqliteRepository
 from envmgr.adapters.db.store import SqliteStore, insert_token
 from envmgr.adapters.profiles import ProfileStore
+from envmgr.adapters.reports import render_report
 from envmgr.config import Settings, load_settings
 from envmgr.domain.access import ROLES, hash_token
 from envmgr.domain.boot import BootDecision
@@ -31,6 +32,7 @@ from envmgr.services.ingestor import Ingestor
 from envmgr.services.maintenance import Maintenance
 from envmgr.services.notifier import Notifier
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.reports import ReportService
 from envmgr.services.requests import RequestTracker
 from envmgr.services.schedules import ScheduleLoop
 from envmgr.services.writer import DbWriter
@@ -54,6 +56,7 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, db_path: Path) -> 
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("APP04_DB_PATH", str(db_path))
+    monkeypatch.setenv("APP04_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("APP04_SESSION_SECRET", SESSION_SECRET)
     return load_settings()
 
@@ -89,6 +92,20 @@ def container(
     notifier = Notifier(operations, repository, registry, clock, settings.tzinfo, [sender])
     holds = HoldManager(operations, tracker, clock, on_abnormal_end=notifier.on_hold_ended)
     tracker.add_listener(notifier.on_request_finished)
+    thresholds = {("mcu-cpp-01", "temp_air"): Threshold(30.0, 10.0)}
+    analytics = AnalyticsReader(settings.db_path, settings.tzinfo)
+    reports = ReportService(
+        operations,
+        repository,
+        analytics,
+        registry,
+        thresholds,
+        clock,
+        settings.tzinfo,
+        settings.data_dir,
+        render_report,
+        on_created=notifier.on_report,
+    )
     return Container(
         settings=settings,
         clock=clock,
@@ -102,14 +119,15 @@ def container(
         link=link,
         repository=repository,
         writer=writer,
-        maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
+        maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link, reports),
         tracker=tracker,
         holds=holds,
         notifier=notifier,
         schedules=ScheduleLoop(operations, repository, tracker, registry, clock, settings.tzinfo),
         accounts=Accounts(repository, clock),
-        analytics=AnalyticsReader(settings.db_path, settings.tzinfo),
-        thresholds={("mcu-cpp-01", "temp_air"): Threshold(30.0, 10.0)},
+        analytics=analytics,
+        reports=reports,
+        thresholds=thresholds,
         started_at=clock.now(),
     )
 

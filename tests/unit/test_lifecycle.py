@@ -57,6 +57,7 @@ def settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed_port: int, db_path: Path
 ) -> Settings:
     monkeypatch.setenv("APP04_DB_PATH", str(db_path))
+    monkeypatch.setenv("APP04_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
     monkeypatch.setenv("APP04_MQTT_URL", f"mqtt://127.0.0.1:{closed_port}")
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
@@ -499,3 +500,34 @@ async def test_notifications_are_wired_and_survive_a_restart(
         ("alert", "db:write", "sent"),
         ("recovery", "event:mcu-cpp-01:SENSOR_FAULT", "sent"),
     ]
+
+
+async def test_missed_reports_are_made_after_a_start(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2日止まっていたあとの起動で、集約をそろえてから日次レポートを作り、知らせる。"""
+    sender = FakeSender("discord")
+    monkeypatch.setattr("envmgr.lifecycle.make_senders", lambda settings: [sender])
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    message = encode(
+        build(builder("mcu-cpp-01", clock), "telemetry", {"readings": [reading("temp_air", 21.5)]})
+    )
+    container.ingestor.handle(topic("mcu-cpp-01", "telemetry"), message, clock.now())
+    await container.stop()
+    assert _reports(container.settings) == []
+
+    clock.advance(2 * 24 * 3600)
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    await wait_until(lambda: len(sender.sent) == 3)
+    await container.stop()
+    made = ["daily-2026-12-12", "daily-2026-12-13", "weekly-2026-12-07"]
+    assert _reports(container.settings) == made
+    html = (settings.data_dir / "reports/2026/daily-2026-12-12.html").read_text()
+    assert "21.5" in html
+
+
+def _reports(settings: Settings) -> list[str]:
+    return sorted(p.stem for p in settings.data_dir.glob("reports/*/*.html"))

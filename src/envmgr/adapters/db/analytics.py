@@ -1,4 +1,4 @@
-"""分析とレポートの読み出し（詳細設計 第9章）。pandas を使うのはここと services/reports.py だけ。
+"""分析とレポートの読み出し（詳細設計 第9章）。pandas を使うのはここだけ。
 
 同期の読み出し専用エンジンを使うので、asyncio.to_thread の中で呼ぶ。取り込み経路では使わない。
 """
@@ -6,18 +6,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime, tzinfo
+from datetime import date, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Final
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from envmgr.adapters.db.engine import sync_reader_engine
 from envmgr.adapters.db.models import Base
-from envmgr.adapters.db.time import to_ms
+from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.constants import EXPORT_CHUNK_ROWS
-from envmgr.domain.stats import Resolution
+from envmgr.domain.stats import Resolution, Summary
 
 __all__ = ["AnalyticsReader"]
 
@@ -71,6 +71,59 @@ class AnalyticsReader:
         frame["mean"] = frame["sum"].where(frame["count"] > 0) / frame["count"]
         frame["ts"] = self._local(frame["ts"])
         return frame
+
+    def points(
+        self, device_id: str, channel: str, start: datetime, end: datetime, resolution: Resolution
+    ) -> list[tuple[datetime, float | None, int]]:
+        """区間ごとの (始まり, 平均, 故障の件数)。値のない区間の平均は None。"""
+        frame = self.buckets(device_id, channel, start, end, resolution)
+        mean = frame["mean"].astype(object).where(frame["mean"].notna(), None)
+        columns = (frame["ts"].dt.to_pydatetime(), mean, frame["fault_count"])
+        return list(zip(*(list(c) for c in columns), strict=True))
+
+    def days(
+        self, device_id: str, channel: str, start: datetime, end: datetime
+    ) -> dict[date, Summary]:
+        """表示用のタイムゾーンの日ごとの合計（1時間集約から）。"""
+        frame = self.buckets(device_id, channel, start, end, "1h")
+        totals = {"count": "sum", "sum": "sum", "sumsq": "sum", "min": "min", "max": "max"}
+        days = frame.groupby(frame["ts"].dt.date).agg({**totals, "fault_count": "sum"})
+        return {
+            day: Summary(
+                count=int(r["count"]),
+                sum=float(r["sum"]),
+                sumsq=float(r["sumsq"]),
+                min=None if pd.isna(r["min"]) else float(r["min"]),
+                max=None if pd.isna(r["max"]) else float(r["max"]),
+                fault_count=int(r["fault_count"]),
+            )
+            for day, r in zip(days.index, days.to_dict("records"), strict=True)
+        }
+
+    def result_counts(
+        self, start: datetime, end: datetime
+    ) -> tuple[dict[tuple[str, str], int], dict[str, int]]:
+        """[start, end) の、要求の (origin, status) ごとの件数と、スケジュールの結果ごとの件数。"""
+        requests, runs = (Base.metadata.tables[t].c for t in ("requests", "schedule_runs"))
+        with self._engine.connect() as conn:
+            by_status = conn.execute(
+                select(requests.origin, requests.status, func.count())
+                .where(requests.created_at >= to_ms(start), requests.created_at < to_ms(end))
+                .group_by(requests.origin, requests.status)
+            ).all()
+            by_result = conn.execute(
+                select(runs.result, func.count())
+                .where(runs.planned_at >= to_ms(start), runs.planned_at < to_ms(end))
+                .group_by(runs.result)
+            ).all()
+        return {(o, s): n for o, s, n in by_status}, {r: n for r, n in by_result}
+
+    def first_data_at(self) -> datetime | None:
+        """残っている集約の最初の区間の始まり。"""
+        tables = [Base.metadata.tables[f"readings_{r}"].c for r in ("1m", "1h")]
+        with self._engine.connect() as conn:
+            found = [conn.execute(select(func.min(c.bucket_ts))).scalar_one() for c in tables]
+        return min((from_ms(ts) for ts in found if ts is not None), default=None)
 
     def csv(
         self, device_id: str, channel: str, start: datetime, end: datetime, resolution: Resolution

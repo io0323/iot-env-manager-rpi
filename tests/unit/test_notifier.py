@@ -305,8 +305,8 @@ async def test_report_notice(rig: NotifyRig) -> None:
     rig.notifier.on_report(ReportRecord(4, "weekly", start, start, "x", T0))
     await rig.tick()
     assert [(r.kind, r.dedupe_key, r.title) for r in rig.rows()] == [
-        ("report", "report:daily:2026-12-11", "日次レポート 2026-12-11 を作りました"),
-        ("report", "report:weekly:2026-12-11", "週次レポート 2026-12-11 の週 を作りました"),
+        ("report", "report:daily:2026-12-11", "日次レポート 2026-12-11（金） を作りました"),
+        ("report", "report:weekly:2026-12-11", "週次レポート 2026-12-11（金）の週 を作りました"),
     ]
 
 

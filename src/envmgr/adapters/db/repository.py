@@ -428,6 +428,11 @@ class SqliteRepository:
         rows = await self._all(select(Report.__table__).where(Report.id == report_id))
         return _report(rows[0]) if rows else None
 
+    async def reports_created_before(self, limit: datetime) -> list[ReportRecord]:
+        t = Report
+        statement = select(t.__table__).where(t.created_at < to_ms(limit)).order_by(t.id)
+        return [_report(r) for r in await self._all(statement)]
+
     async def tokens(self) -> list[TokenRecord]:
         t = ApiToken
         rows = await self._all(select(t.id, t.name, t.role, t.created_at).order_by(t.id))

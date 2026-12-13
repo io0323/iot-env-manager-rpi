@@ -58,6 +58,15 @@ class StorageSettings(BaseSettings):
     """レポートの置き場所（この下の reports/YYYY/）。"""
     thresholds_file: Path | None = None
     """表示用しきい値の YAML。中身は起動するときに読む（adapters/thresholds.py）。"""
+    profiles_dir: Path = PROFILE_DIR
+    """機器のプロファイル（周期の既定値、app-01 の state）。既定は iotspec に同梱のもの。"""
+
+    @field_validator("profiles_dir")
+    @classmethod
+    def _check_profiles_dir(cls, value: Path) -> Path:
+        if not value.is_dir():
+            raise ValueError(f"ディレクトリがない: {value}")
+        return value
 
     @field_validator("data_dir")
     @classmethod
@@ -105,8 +114,6 @@ class Settings(StorageSettings):
     """セッションの Cookie に Secure を付ける（HTTPS で配信するとき true にする）。"""
     state_dir: Path = Path(DEFAULT_STATE_DIR)
     """ロック、正常停止の印、OS の boot_id を置くディレクトリ。"""
-    profiles_dir: Path = PROFILE_DIR
-    """機器のプロファイル（周期の既定値、app-01 の state）。既定は iotspec に同梱のもの。"""
 
     notify_discord_url: SecretStr | None = None
     """Discord の Webhook の URL（秘密）。あれば Discord への通知を有効にする。"""
@@ -177,13 +184,6 @@ class Settings(StorageSettings):
     def _check_session_secret(cls, value: SecretStr) -> SecretStr:
         if len(value.get_secret_value().encode()) < SESSION_SECRET_MIN_BYTES:
             raise ValueError(f"{SESSION_SECRET_MIN_BYTES} バイト以上にする")
-        return value
-
-    @field_validator("profiles_dir")
-    @classmethod
-    def _check_profiles_dir(cls, value: Path) -> Path:
-        if not value.is_dir():
-            raise ValueError(f"ディレクトリがない: {value}")
         return value
 
     @field_validator("state_dir")

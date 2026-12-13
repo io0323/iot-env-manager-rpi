@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>チャネルごとの統計</h2>
+{% if report.channels %}
+<div class="scroll">
+<table>
+  <thead><tr><th>チャネル</th><th class="number">平均</th><th class="number">最小</th><th class="number">最大</th><th class="number">標準偏差</th><th class="number">件数</th><th class="number">故障</th><th>しきい値超過時間</th></tr></thead>
+  <tbody>
+    {% for c in report.channels %}
+    {% set s = c.found.summary %}
+    <tr>
+      <td>{{ c.device_id }}/{{ c.channel }}（{{ c.unit }}）</td>
+      <td class="number">{{ texts.number(s.mean) }}</td>
+      <td class="number">{{ texts.number(s.min) }}</td>
+      <td class="number">{{ texts.number(s.max) }}</td>
+      <td class="number">{{ texts.number(s.stddev) }}</td>
+      <td class="number">{{ s.count }}</td>
+      <td class="number">{{ s.fault_count }}</td>
+      <td>{% for line in texts.exceeded_lines(c.found.threshold, c.found.exceeded) %}{{ line }}{% if not loop.last %}<br>{% endif %}{% else %}しきい値なし{% endfor %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% set by = texts.RESOLUTION[report.channels[0].found.exceed_resolution] %}
+<p class="sub">センサー故障の値は統計に入れていません。しきい値超過時間は、{{ by }}がしきい値を超えた時間です。</p>
+
+<h2>グラフ</h2>
+<p class="sub">{{ by }}。×は故障を含む区間、破線はしきい値です。</p>
+{% for c in report.channels %}
+<figure>
+  <h3>{{ c.device_id }}/{{ c.channel }}（{{ c.unit }}）</h3>
+  {{ figures[loop.index0] }}
+</figure>
+{% endfor %}
+{% else %}
+<p>この期間の計測値はありません。</p>
+{% endif %}
+
+{% if report.outages %}
+<h2>上位（gw-01）との接続断</h2>
+<table>
+  <thead><tr><th>機器</th><th>始まり</th><th>復旧</th></tr></thead>
+  <tbody>
+    {% for o in report.outages %}
+    <tr><td>{{ o.device_id }}</td><td class="time">{{ local(o.lost_at) }}</td><td class="time">{{ local(o.restored_at) if o.restored_at else "期間の終わりまで続いた" }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>イベント（warning 以上）</h2>
+{% if report.events %}
+<table>
+  <thead><tr><th>時刻</th><th>機器</th><th>重大度</th><th>コード</th><th>詳細</th></tr></thead>
+  <tbody>
+    {% for e in report.events %}
+    <tr>
+      <td class="time">{{ local(e.ts) }}</td>
+      <td>{{ e.device_id }}</td>
+      <td>{{ e.severity }}</td>
+      <td>{{ e.code }}</td>
+      <td>{% for line in texts.event_details(e) %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>ありません。</p>
+{% endif %}
+
+<h2>要求の結果</h2>
+{% if report.requests %}
+<table>
+  <thead><tr><th>出どころ</th>{% for s in texts.REQUEST_STATUS %}<th class="number">{{ texts.REQUEST_STATUS[s] }}</th>{% endfor %}</tr></thead>
+  <tbody>
+    {% for origin, label in texts.REQUEST_ORIGIN.items() %}
+    <tr><td>{{ label }}</td>{% for s in texts.REQUEST_STATUS %}<td class="number">{{ report.requests.get((origin, s), 0) }}</td>{% endfor %}</tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="sub">保持とスケジュールの区間は、続いている間の更新も1件に数えます。「未確認」は、実行を確認できなかったものです。</p>
+{% else %}
+<p>ありません。</p>
+{% endif %}
+
+<h2>スケジュールの結果</h2>
+{% if report.runs %}
+<table>
+  <thead><tr>{% for r in texts.RUN_RESULT %}<th class="number">{{ texts.RUN_RESULT[r] }}</th>{% endfor %}</tr></thead>
+  <tbody><tr>{% for r in texts.RUN_RESULT %}<td class="number">{{ report.runs.get(r, 0) }}</td>{% endfor %}</tr></tbody>
+</table>
+{% else %}
+<p>ありません。</p>
+{% endif %}
+{% endblock %}

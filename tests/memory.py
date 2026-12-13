@@ -323,6 +323,9 @@ class MemoryRepository:
     async def report(self, report_id: int) -> ReportRecord | None:
         return self.reports_by_id.get(report_id)
 
+    async def reports_created_before(self, limit: datetime) -> list[ReportRecord]:
+        return [r for r in self.reports_by_id.values() if r.created_at < limit]
+
     async def tokens(self) -> list[TokenRecord]:
         return [record for record, _ in self.token_rows.values()]
 

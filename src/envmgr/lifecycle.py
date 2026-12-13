@@ -10,13 +10,15 @@
 6. 保存済みの状態を読み戻して DbWriter を動かし、前回の起動で残った保持を ended、要求を failed
    （どちらも restarted）に、続いていた window を続きからにして、止まっていた間の集約を
    集計し直す（OQ-7）
+   集計し直せたら、作り損ねたレポートを裏で作る
 7. 定期処理・RequestTracker・HoldManager を始めてから MqttLink を起動する
    （LWT → state(online) → BOOT → 購読）。受け取った電文をすぐ保存できるよう、書き手を先に動かす
 8. 最初の接続と購読のあとに ScheduleLoop を動かす。先に動かすと、停止中に過ぎて60秒以内に拾った
    予定が、つながる前に failed（mqtt_disconnected）になってしまう
 
 停止：新しい要求の受付を止める → ScheduleLoop → HoldManager → RequestTracker → 定期処理を止める →
-DbWriter の待ち行列を書き切る → 未通知の DATA_DROPPED があれば出す →
+作りかけのレポートを終える → 通知を止める → DbWriter の待ち行列を書き切る →
+未通知の DATA_DROPPED があれば出す →
 state(offline、retain) を発行して切断（切断までに受けた電文も書き切る）→ 正常停止の印を書く →
 ロックを外す
 """
@@ -47,6 +49,7 @@ from envmgr.adapters.db.store import SqliteStore
 from envmgr.adapters.mqtt.link import LinkStatus, MqttLink
 from envmgr.adapters.notify import make_senders
 from envmgr.adapters.profiles import ProfileStore
+from envmgr.adapters.reports import render_report
 from envmgr.adapters.system.boot_record import BootRecord, OsBootIdReader, read_os_boot_id
 from envmgr.adapters.system.process_lock import ProcessLock
 from envmgr.adapters.thresholds import load_thresholds
@@ -67,6 +70,7 @@ from envmgr.services.maintenance import Maintenance
 from envmgr.services.notifier import Notifier
 from envmgr.services.ports import Repository
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.reports import ReportService
 from envmgr.services.requests import RequestTracker
 from envmgr.services.schedules import ScheduleLoop
 from envmgr.services.writer import DbWriter
@@ -125,6 +129,7 @@ class Container:
     notifier: Notifier
     accounts: Accounts
     analytics: AnalyticsReader
+    reports: ReportService
     started_at: datetime
     thresholds: Thresholds = field(default_factory=dict)
     """表示用のしきい値（分析とレポート）。"""
@@ -133,6 +138,7 @@ class Container:
     boot_record: BootRecord | None = None
     _running: bool = field(default=False, init=False)
     _schedules_starting: asyncio.Task[None] | None = field(default=None, init=False)
+    _reports_starting: asyncio.Task[None] | None = field(default=None, init=False)
 
     async def start(self) -> None:
         try:
@@ -156,6 +162,8 @@ class Container:
         except Exception:
             # 集約は欠けたままになるが、取り込みを始めることを優先する（DbWriter が再試行した後）
             logger.exception("起動時の集約の集計し直しに失敗した")
+        else:
+            self._reports_starting = asyncio.create_task(self._create_missing_reports())
         self.maintenance.start()
         self.notifier.start()
         self.tracker.start()
@@ -170,6 +178,13 @@ class Container:
     async def _start_schedules(self, link: MqttLink) -> None:
         await link.wait_ready()
         self.schedules.start()
+
+    async def _create_missing_reports(self) -> None:
+        """止まっていた間に作り損ねたレポート。取り込みを待たせないよう、裏で作る。"""
+        try:
+            await self.reports.create_missing(self.clock.now())
+        except Exception:
+            logger.exception("起動時のレポートの作り直しに失敗した")
 
     async def _restore(self) -> None:
         """前回までに保存した機器の状態・最新値と、時刻ずれの記録の時刻を読み戻す。"""
@@ -199,6 +214,9 @@ class Container:
         await self.holds.stop()
         await self.tracker.stop()
         self.maintenance.stop()
+        await self.reports.stop()
+        if self._reports_starting is not None:
+            await self._reports_starting
         await self.notifier.stop()
         await self.writer.stop()
         await self._report_remaining_drops()
@@ -291,6 +309,19 @@ def build_container(
         )
         # HoldManager より後に足す：保持の更新の失敗は「保持が途中で終わった」と知らせる
         tracker.add_listener(notifier.on_request_finished)
+        analytics = AnalyticsReader(settings.db_path, settings.tzinfo)
+        reports = ReportService(
+            operations,
+            repository,
+            analytics,
+            registry,
+            thresholds,
+            clock,
+            settings.tzinfo,
+            settings.data_dir,
+            render_report,
+            on_created=notifier.on_report,
+        )
         return Container(
             settings=settings,
             clock=clock,
@@ -302,7 +333,7 @@ def build_container(
             link=link,
             repository=repository,
             writer=writer,
-            maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
+            maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link, reports),
             tracker=tracker,
             holds=holds,
             notifier=notifier,
@@ -310,7 +341,8 @@ def build_container(
                 operations, repository, tracker, registry, clock, settings.tzinfo
             ),
             accounts=Accounts(repository, clock),
-            analytics=AnalyticsReader(settings.db_path, settings.tzinfo),
+            analytics=analytics,
+            reports=reports,
             thresholds=thresholds,
             engines=(write_engine, read_engine),
             started_at=clock.now(),

@@ -12,19 +12,21 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from iotspec.clock import ensure_utc, format_ts
 from pydantic import AwareDatetime, BaseModel, Field
 
 from envmgr.constants import API_PREFIX, PAGE_LIMIT_MAX
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.stats import Resolution, choose_resolution
 from envmgr.domain.thresholds import ExceedResolution
 from envmgr.lifecycle import Container
 from envmgr.services.analytics import analyze
 from envmgr.services.records import ClockSkewRecord
 from envmgr.web.auth import container_of, require_role
-from envmgr.web.cursor import decode_cursor, encode_cursor
+from envmgr.web.cursor import RowId, decode_cursor, encode_cursor
 from envmgr.web.problems import ProblemError
+from envmgr.web.reports import report_response
 
 __all__ = ["router"]
 
@@ -144,6 +146,19 @@ class StatsOut(BaseModel):
     fault_count: int
     exceeded: ExceededOut | None = Field(description="しきい値が設定されていなければ null")
     previous: PreviousOut
+
+
+class ReportOut(BaseModel):
+    id: int
+    kind: ReportKind
+    period_start: str = Field(description="期間は [period_start, period_end)")
+    period_end: str
+    created_at: str
+
+
+class ReportsOut(BaseModel):
+    items: list[ReportOut]
+    next_cursor: str | None
 
 
 class EventOut(BaseModel):
@@ -395,6 +410,38 @@ async def export_readings(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/reports")
+async def reports(
+    container: ContainerDep,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+    limit: Annotated[int, Query(ge=1, le=PAGE_LIMIT_MAX)] = PAGE_LIMIT_MAX,
+) -> ReportsOut:
+    """作ったレポートの一覧（期間の終わりの新しい順）。本体は /reports/{id}。"""
+    found = await container.repository.reports(
+        before=None if cursor is None else decode_cursor(cursor, int), limit=limit + 1
+    )
+    page = found[:limit]
+    return ReportsOut(
+        items=[
+            ReportOut(
+                id=r.id,
+                kind=r.kind,
+                period_start=format_ts(r.period_start),
+                period_end=format_ts(r.period_end),
+                created_at=format_ts(r.created_at),
+            )
+            for r in page
+        ],
+        next_cursor=encode_cursor(page[-1].period_end, page[-1].id) if len(found) > limit else None,
+    )
+
+
+@router.get("/reports/{report_id}", response_class=HTMLResponse)
+async def report(container: ContainerDep, report_id: RowId) -> HTMLResponse:
+    """レポートの本体（HTML）。図は /static の plotly.min.js で描く。"""
+    return await report_response(container, report_id)
 
 
 @router.get("/events")

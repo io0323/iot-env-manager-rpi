@@ -6,9 +6,10 @@ failed は「実行を確認できませんでした」と書き、「実行さ�
 from __future__ import annotations
 
 import json
-from datetime import datetime, tzinfo
+from datetime import date, datetime, tzinfo
 from typing import Final
 
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT
 from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
 from envmgr.domain.stats import Comparison
@@ -29,6 +30,7 @@ __all__ = [
     "OPERATOR",
     "ORIGIN",
     "REPORT_KIND",
+    "REQUEST_ORIGIN",
     "REQUEST_STATUS",
     "RESOLUTION",
     "RUN_RESULT",
@@ -41,6 +43,7 @@ __all__ = [
     "describe_operation",
     "describe_trigger",
     "event_alert",
+    "event_details",
     "exceeded_lines",
     "hold_alert",
     "late_text",
@@ -55,6 +58,7 @@ __all__ = [
     "request_alert",
     "result_text",
     "run_text",
+    "weekday",
     "write_alert",
 ]
 
@@ -223,6 +227,12 @@ def comparison_text(comparison: Comparison | None, unit: str) -> str:
 # ---------------------------------------------------------------- レポートと通知
 # 文面は設計にない。仮のもの（OQ-23）
 
+REQUEST_ORIGIN: Final = {
+    "manual": "手動",
+    "hold": "保持",
+    "schedule": "スケジュール",
+    "approval": "EMERGENCY の解除",
+}
 REPORT_KIND: Final = {"daily": "日次レポート", "weekly": "週次レポート"}
 CHANNEL: Final = {"discord": "Discord", "email": "メール", "none": "送り先なし"}
 TEST_NOTICE: Final = ("テスト送信", "作品04（app-01）の通知のテストです。")
@@ -232,8 +242,9 @@ def _time(value: datetime, zone: tzinfo) -> str:
     return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _event_body(event: EventRecord, zone: tzinfo) -> str:
-    lines = [f"時刻：{_time(event.ts, zone)}"]
+def event_details(event: EventRecord) -> list[str]:
+    """値・message・detail を1行ずつ。"""
+    lines = []
     if event.channel is not None:
         value = "" if event.value is None else f" = {event.value:g}"
         lines.append(f"チャネル：{event.channel}{value}")
@@ -241,7 +252,11 @@ def _event_body(event: EventRecord, zone: tzinfo) -> str:
         lines.append(event.message)
     if event.detail is not None:
         lines.append(f"detail：{json.dumps(event.detail, ensure_ascii=False)}")
-    return "\n".join(lines)
+    return lines
+
+
+def _event_body(event: EventRecord, zone: tzinfo) -> str:
+    return "\n".join([f"時刻：{_time(event.ts, zone)}", *event_details(event)])
 
 
 def event_alert(event: EventRecord, zone: tzinfo) -> tuple[str, str]:
@@ -275,14 +290,19 @@ def write_alert(records: int) -> tuple[str, str]:
     return "DB に書き込めません", f"再試行しても書けず、{records}件の記録を捨てました。"
 
 
-def report_title(report: ReportRecord, zone: tzinfo) -> str:
-    """例：日次レポート 2026-12-11、週次レポート 2026-12-07 の週。"""
-    day = report.period_start.astimezone(zone).date()
-    return f"{REPORT_KIND[report.kind]} {day}" + (" の週" if report.kind == "weekly" else "")
+def weekday(day: date) -> str:
+    return WEEKDAYS[DAYS[day.weekday()]]
+
+
+def report_title(kind: ReportKind, first: date) -> str:
+    """例：日次レポート 2026-12-11（金）、週次レポート 2026-12-07（月）の週。"""
+    title = f"{REPORT_KIND[kind]} {first}（{weekday(first)}）"
+    return f"{title}の週" if kind == "weekly" else title
 
 
 def report_notice(report: ReportRecord, zone: tzinfo) -> tuple[str, str]:
-    title = f"{report_title(report, zone)} を作りました"
+    first = report.period_start.astimezone(zone).date()
+    title = f"{report_title(report.kind, first)} を作りました"
     return title, f"画面の /reports/{report.id} で見られます。"
 
 
