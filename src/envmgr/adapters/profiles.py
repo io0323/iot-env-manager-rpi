@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 
 import yaml
-from iotspec.profile import Profile, ProfileError, load_profile
+from iotspec.profile import ChannelSpec, Profile, ProfileError, load_profile
 
 __all__ = ["ProfileStore"]
 
@@ -47,10 +47,14 @@ class ProfileStore:
         return profile
 
     def period_ms(self, device_id: str, channel: str) -> int | None:
+        spec = self._channel(device_id, channel)
+        return None if spec is None else spec.period_ms
+
+    def unit(self, device_id: str, channel: str) -> str | None:
+        spec = self._channel(device_id, channel)
+        return None if spec is None else spec.unit
+
+    def _channel(self, device_id: str, channel: str) -> ChannelSpec | None:
         profile = self.get(device_id)
-        if profile is None:
-            return None
-        for spec in profile.channels:
-            if spec.channel == channel:
-                return spec.period_ms
-        return None
+        specs = () if profile is None else profile.channels
+        return next((s for s in specs if s.channel == channel), None)

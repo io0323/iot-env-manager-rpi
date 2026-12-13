@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from envmgr.adapters.db.maintenance import aggregate_1m
+from envmgr.adapters.db.maintenance import aggregate_1h, aggregate_1m
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.domain.reports import period_of
 from envmgr.lifecycle import Container
@@ -23,6 +23,7 @@ WEEKLY = period_of("weekly", date(2026, 11, 30), JST)
 async def make(container: Container, store: SqliteStore) -> None:
     await store.write_batch([make_reading(DAILY.start, 21.5)])
     await store.transaction(lambda c: aggregate_1m(c, DAILY.start, DAILY.end))
+    await store.transaction(lambda c: aggregate_1h(c, DAILY.start, DAILY.end))
     for period in (WEEKLY, DAILY):
         await container.reports.create(period)
 

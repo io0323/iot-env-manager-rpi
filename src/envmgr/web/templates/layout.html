@@ -2,7 +2,7 @@
 {% block body %}
 <header class="site">
   <nav aria-label="画面">
-    {% for key, path, label in [("dashboard", "/", "ダッシュボード"), ("charts", "/charts", "グラフ"), ("analytics", "/analytics", "分析"), ("reports", "/reports", "レポート"), ("control", "/control", "操作"), ("schedules", "/schedules", "スケジュール"), ("events", "/events", "イベント")] %}
+    {% for key, path, label in [("dashboard", "/", "ダッシュボード"), ("charts", "/charts", "グラフ"), ("analytics", "/analytics", "分析"), ("reports", "/reports", "レポート"), ("control", "/control", "操作"), ("schedules", "/schedules", "スケジュール"), ("events", "/events", "イベント"), ("settings", "/settings", "設定")] if key != "settings" or user.identity.role == "admin" %}
     <a href="{{ path }}"{% if page == key %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>

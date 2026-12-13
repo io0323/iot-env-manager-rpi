@@ -226,26 +226,18 @@ class ReportService:
     async def _channels(self, period: Period, now: datetime) -> list[ChannelReport]:
         """この期間に計測値（故障を含む）のあるチャネル。"""
         channels = []
-        for r in await self._repository.latest_readings():
+        start, end = period.start, period.end
+        for device_id, channel in await asyncio.to_thread(self._reader.series, start, end):
             found = await analyze(
-                self._repository,
-                self._thresholds,
-                r.device_id,
-                r.channel,
-                period.start,
-                period.end,
-                now,
+                self._repository, self._thresholds, device_id, channel, start, end, now
             )
-            if not found.summary.count and not found.summary.fault_count:
-                continue
             line, days = Line(), dict[date, Summary]()
             if period.kind == "daily":
-                line = await asyncio.to_thread(self._line, r.device_id, r.channel, found)
+                line = await asyncio.to_thread(self._line, device_id, channel, found)
             else:
-                days = await asyncio.to_thread(
-                    self._reader.days, r.device_id, r.channel, period.start, period.end
-                )
-            channels.append(ChannelReport(r.device_id, r.channel, r.unit, found, line, days))
+                days = await asyncio.to_thread(self._reader.days, device_id, channel, start, end)
+            unit = self._registry.unit(device_id, channel)
+            channels.append(ChannelReport(device_id, channel, unit, found, line, days))
         return channels
 
     def _line(self, device_id: str, channel: str, found: Analysis) -> Line:

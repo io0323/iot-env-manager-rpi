@@ -17,13 +17,13 @@
     .scroll { overflow-x: auto; }
     table { border-collapse: collapse; width: 100%; font-size: .8rem; }
     th, td { padding: 4px 6px; border-bottom: 1px solid #d8d8d8; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-    .number { text-align: right; font-variant-numeric: tabular-nums; }
+    .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .time { white-space: nowrap; }
     @media print {
       body { max-width: none; padding: 0; }
       .screen { display: none; }
       .scroll { overflow: visible; }
-      h2, h3 { break-after: avoid; }
+      h2, h3, .lead { break-after: avoid; }
       figure, tr { break-inside: avoid; }
     }
     figure { margin: 0; }

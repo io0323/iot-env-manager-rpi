@@ -26,7 +26,7 @@
 <p class="sub">センサー故障の値は統計に入れていません。しきい値超過時間は、{{ by }}がしきい値を超えた時間です。</p>
 
 <h2>グラフ</h2>
-<p class="sub">{{ by }}。×は故障を含む区間、破線はしきい値です。</p>
+<p class="sub lead">{{ by }}。×は故障を含む区間、破線はしきい値です。</p>
 {% for c in report.channels %}
 <figure>
   <h3>{{ c.device_id }}/{{ c.channel }}（{{ c.unit }}）</h3>

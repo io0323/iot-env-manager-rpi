@@ -45,8 +45,6 @@ from envmgr.config import (
     load_storage_settings,
 )
 from envmgr.constants import (
-    API_TOKEN_BYTES,
-    API_TOKEN_PREFIX,
     CONTRACT_LEASE_S,
     DEFAULT_HTTP_HOST,
     DEFAULT_HTTP_PORT,
@@ -62,7 +60,7 @@ from envmgr.constants import (
 from envmgr.domain.access import ROLES, as_role, hash_token
 from envmgr.domain.reports import REPORT_KINDS, ReportKind, period_of
 from envmgr.lifecycle import Container, build_container
-from envmgr.services.accounts import hash_password
+from envmgr.services.accounts import hash_password, new_token
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.reports import NotFinishedError, ReportService
 from envmgr.services.writer import DbWriter
@@ -230,7 +228,7 @@ def _with_store(action: Callable[[SqliteStore, StorageSettings], Awaitable[int |
 
 
 def _token_create(role: str, name: str) -> int:
-    token = API_TOKEN_PREFIX + secrets.token_urlsafe(API_TOKEN_BYTES)
+    token = new_token()
 
     async def action(store: SqliteStore, _: StorageSettings) -> None:
         await store.transaction(
@@ -299,7 +297,8 @@ def _report(kind: ReportKind, day: date) -> int:
             render_report,
         )
         try:
-            registry.restore(await repository.devices(), [], [], clock.now())
+            latest = await repository.latest_readings()
+            registry.restore(await repository.devices(), latest, [], clock.now())
             print(service.file_of(await service.create(period)))
         except NotFinishedError:
             due = period.due_at.astimezone(settings.tzinfo)

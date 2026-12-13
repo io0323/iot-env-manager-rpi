@@ -278,6 +278,8 @@ def install_form_errors(app: FastAPI) -> None:
         "seconds": "単発の秒数",
         "duration": "保持時間",
         "until": "指定時刻",
+        "name": "名前",
+        "role": "役割",
     }
 
     @app.exception_handler(RequestValidationError)

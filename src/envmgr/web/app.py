@@ -24,6 +24,7 @@ from envmgr.web.routers import (
     report_pages,
     schedule_pages,
     schedules,
+    settings_pages,
 )
 from envmgr.web.session import SessionCodec
 from envmgr.web.views import STATIC_DIR
@@ -67,6 +68,7 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
         schedule_pages,
         analytics_pages,
         report_pages,
+        settings_pages,
     ):
         app.include_router(module.router)
     return app

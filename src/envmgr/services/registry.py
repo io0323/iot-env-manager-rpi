@@ -125,6 +125,13 @@ class DeviceRegistry:
             return record.channel_periods[channel]
         return self._profiles.period_ms(device_id, channel)
 
+    def unit(self, device_id: str, channel: str) -> str:
+        """チャネルの単位。最後に受けた値のものを優先し、なければプロファイル。分からなければ空。"""
+        record = self._devices.get(device_id)
+        if record is not None and channel in record.latest:
+            return record.latest[channel].unit
+        return self._profiles.unit(device_id, channel) or ""
+
     def is_stale(
         self, device_id: str, channel: str, last_update: datetime, now: datetime
     ) -> bool | None:

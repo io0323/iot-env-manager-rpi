@@ -284,7 +284,7 @@ async def test_saved_file(rig: Rig) -> None:
 
 async def test_text_from_devices_is_escaped(rig: Rig) -> None:
     attack = "<script>alert(1)</script>"
-    await rig.fill([make_reading(START, unit=attack)])
+    await rig.fill([make_reading(START, channel=attack)])
     await rig.store.write_batch([make_event(START, severity="warning", message=attack)])
     html = await rig.service.html(await rig.service.create(DAILY))
     assert html is not None and attack not in html

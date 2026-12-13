@@ -66,7 +66,7 @@ def _figure(data: list[dict[str, Any]], x: dict[str, Any], c: ChannelReport, div
         "showlegend": False,
         "hovermode": "x unified",
         "xaxis": axis | x,
-        "yaxis": axis | {"title": {"text": c.unit}},
+        "yaxis": axis | {"title": {"text": c.unit}, "automargin": True},
         "shapes": _limits(c.found.threshold),
     }
     html = pio.to_html(

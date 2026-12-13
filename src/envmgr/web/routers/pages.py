@@ -16,6 +16,7 @@ from envmgr.constants import (
     API_PREFIX,
     HOLD_MAX_HOURS,
     HOLD_PRESETS_MIN,
+    NOTIFICATIONS_SHOWN,
     PAGE_LIMIT_MAX,
     RETENTION_EVENTS_DAYS,
     USER_NAME_MAX,
@@ -184,7 +185,33 @@ async def events(
         ranges=EVENT_RANGES,
         selected={"range": range_, "device": device, "severity": severity},
         devices=[d.device_id for d in await container.repository.devices()],
+        notifications=await container.repository.notifications(limit=NOTIFICATIONS_SHOWN)
+        if cursor is None
+        else None,
         next_cursor=encode_cursor(page[-1].ts, page[-1].msg_id)
         if len(found) > PAGE_LIMIT_MAX
         else None,
+    )
+
+
+@router.get("/events/notifications")
+async def notifications(
+    request: Request,
+    container: ContainerDep,
+    user: ViewerPage,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+) -> Response:
+    """通知の記録。送り先が1つもなくても残る（D4）。"""
+    found = await container.repository.notifications(
+        before=None if cursor is None else decode_cursor(cursor, int), limit=PAGE_LIMIT_MAX + 1
+    )
+    page = found[:PAGE_LIMIT_MAX]
+    last = page[-1].id if len(found) > PAGE_LIMIT_MAX else None
+    return render(
+        request,
+        "notifications.html",
+        user=user,
+        page="events",
+        notifications=page,
+        next_cursor=None if last is None else encode_cursor(page[-1].created_at, last),
     )

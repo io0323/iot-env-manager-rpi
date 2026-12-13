@@ -1,0 +1,10 @@
+{% for n in notifications %}
+<tr>
+  <td class="time">{{ local(n.created_at) }}</td>
+  <td>{{ n.title }}<br><small class="lines">{{ n.body }}</small></td>
+  <td>{{ texts.CHANNEL[n.channel] }}</td>
+  <td><span class="mark {{ {'sent': 'done', 'failed': 'failed'}.get(n.status, '') }}">{{ texts.notification_status(n) }}</span></td>
+</tr>
+{% else %}
+<tr><td colspan="4">通知はまだありません</td></tr>
+{% endfor %}

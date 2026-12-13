@@ -220,6 +220,7 @@ async def test_held_output_refuses_manual_requests(
         assert (await http.post("/api/v1/requests", json=body)).status_code == 202
     again = await http.post("/api/v1/holds", json={**HOLD, "level": 900})  # 新しい保持は置き換え
     assert again.status_code == 201
+    await gateway.settle()  # 前の保持の終わりは、応答のあとで記録される
     assert (await http.get("/api/v1/holds/1")).json()["end_reason"] == "superseded"
     await http.delete("/api/v1/holds/2")
     assert (await http.post("/api/v1/requests", json=pump)).status_code == 202

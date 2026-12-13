@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+{% block title %}通知の履歴{% endblock %}
+{% block main %}
+<p><a href="/events">イベント</a></p>
+<h1>通知の履歴</h1>
+<div class="scroll">
+  <table>
+    <thead><tr><th>時刻</th><th>内容</th><th>送り先</th><th>状態</th></tr></thead>
+    <tbody>{% include "partials/notification_rows.html" %}</tbody>
+  </table>
+</div>
+{% if next_cursor %}
+<p><a href="/events/notifications?cursor={{ next_cursor }}">さらに古い通知</a></p>
+{% endif %}
+{% endblock %}

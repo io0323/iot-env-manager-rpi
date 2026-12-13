@@ -72,6 +72,18 @@ class AnalyticsReader:
         frame["ts"] = self._local(frame["ts"])
         return frame
 
+    def series(self, start: datetime, end: datetime) -> list[tuple[str, str]]:
+        """[start, end) に計測値（故障を含む）のある (機器, チャネル)。1時間集約から探す。"""
+        c = Base.metadata.tables["readings_1h"].c
+        statement = (
+            select(c.device_id, c.channel)
+            .where(c.bucket_ts >= to_ms(start), c.bucket_ts < to_ms(end))
+            .distinct()
+            .order_by(c.device_id, c.channel)
+        )
+        with self._engine.connect() as conn:
+            return [(device_id, channel) for device_id, channel in conn.execute(statement)]
+
     def points(
         self, device_id: str, channel: str, start: datetime, end: datetime, resolution: Resolution
     ) -> list[tuple[datetime, float | None, int]]:

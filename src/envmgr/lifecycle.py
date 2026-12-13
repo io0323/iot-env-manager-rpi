@@ -340,7 +340,7 @@ def build_container(
             schedules=ScheduleLoop(
                 operations, repository, tracker, registry, clock, settings.tzinfo
             ),
-            accounts=Accounts(repository, clock),
+            accounts=Accounts(repository, operations, clock),
             analytics=analytics,
             reports=reports,
             thresholds=thresholds,
