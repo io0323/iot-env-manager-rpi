@@ -130,6 +130,8 @@ SCHEDULE_LEASE_S: Final = 60
 PULSE_DURATION_MAX_S: Final = 600
 PULSE_GRACE_S: Final = 60
 """pulse を予定時刻からこの秒数以内に拾えば実行し、過ぎていたら skipped（missed）にする。"""
+MISSED_WINDOW_DAYS: Final = 7
+"""丸ごと過ぎた window を skipped（missed）として残す日数（OQ-19）。"""
 SCHEDULE_NAME_MAX: Final = 64
 SCHEDULE_SKIP_IF_MAX: Final = 4
 """skip_if の条件の数。どれか1つが当てはまれば見送る（OQ-16）。"""

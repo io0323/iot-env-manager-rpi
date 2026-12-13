@@ -262,9 +262,14 @@ class MemoryRepository:
         rows = [r for r in self.runs_by_id.values() if r.ends_at and r.ended_at is None]
         return sorted(rows, key=lambda r: (r.planned_at, r.id))
 
-    async def last_planned(self) -> dict[int, datetime]:
-        rows = sorted(self.runs_by_id.values(), key=lambda r: r.planned_at)
-        return {r.schedule_id: r.planned_at for r in rows}
+    async def last_covered(self) -> dict[int, datetime]:
+        def covered(r: ScheduleRunRecord) -> datetime:
+            if r.ends_at is None:
+                return r.planned_at
+            return min(r.ends_at, r.ended_at or r.ends_at)
+
+        rows = sorted(self.runs_by_id.values(), key=covered)
+        return {r.schedule_id: covered(r) for r in rows}
 
     async def token(self, token_hash: str) -> Identity | None:
         return self.tokens.get(token_hash)

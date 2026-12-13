@@ -294,3 +294,5 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 |---|---|---|
 | test_schedules.py::test_ended_window_is_not_resent | E・無効化・削除のあとに、その回の古い送り直しを再送しない。結果は期限まで待ち、release はいつもどおり再送する | 詳細 第7章、OQ-20 |
 | test_schedules.py::test_any_one_condition_skips | 条件が複数：1つ成立で見送り、すべて不成立なら送る、判定できない条件が混ざっても残りで決まる | 詳細 第7章、OQ-16 |
+| test_schedules.py::test_windows_missed_while_stopped_are_recorded・test_missed_windows_before_the_current_one・test_window_created_midway_waits_for_the_next_start | 停止中に丸ごと過ぎた window は、直近7日の分だけ skipped（missed）を残し、送信しない。途中で作ったものは次の開始まで待つ | 詳細 第7章、OQ-19 |
+| test_schedules.py::test_edited_window_that_overlaps_the_old_run_leaves_no_record | 編集のあとで起動し直しても、元の回と重なる予定は始めず、missed にもしない | 詳細 第7章、OQ-17 |

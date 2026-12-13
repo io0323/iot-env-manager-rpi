@@ -323,6 +323,55 @@ async def test_window_that_ended_while_stopped(
     assert len(rig.sent()) == 2 + released
 
 
+DAY = 24 * 3600
+
+
+async def test_windows_missed_while_stopped_are_recorded(rig: ScheduleRig) -> None:
+    """OQ-19 (2)：停止中に丸ごと過ぎた window は、直近7日の分だけ missed を残す。何も送らない。"""
+    record = await rig.loop.create(window())
+    await rig.restart(10 * DAY)  # 毎日 60〜180秒の区間が10回過ぎた
+    assert rig.results() == [("skipped", "missed")] * 7
+    days = [(r.planned_at - T0).total_seconds() for r in rig.runs()]
+    assert days == [60 + DAY * d for d in range(3, 10)]
+    assert all(r.request_id is None and r.ended_at is None for r in rig.runs())
+    await rig.restart(0)
+    assert len(rig.runs()) == 7 and rig.link.requests() == []
+    assert rig.loop.next_at(record.id) == at(60 + DAY * 10)
+
+
+async def test_missed_windows_before_the_current_one(rig: ScheduleRig) -> None:
+    await rig.loop.create(window())
+    await rig.run_for(200)  # 1回目は実行した
+    await rig.restart(2 * DAY - 100)  # 2日目は過ぎ、3日目の途中（100秒）
+    assert rig.results() == [("done", None), ("skipped", "missed"), ("resumed", None)]
+    await rig.run_for(0.5)
+    assert rig.sent()[-1] == (2 * DAY + 100, "set_actuator")
+
+
+async def test_window_created_midway_waits_for_the_next_start(rig: ScheduleRig) -> None:
+    """OQ-19 (1)：区間の途中で作ったら次の開始まで待つ。その間に起動し直しても同じ。"""
+    rig.clock.advance(90)
+    record = await rig.loop.create(window())
+    for _ in range(2):
+        await rig.run_for(10)
+        await rig.restart(5)
+    await rig.run_for(100)
+    assert rig.runs() == [] and rig.link.requests() == []
+    assert rig.loop.next_at(record.id) == at(60 + DAY)
+
+
+async def test_edited_window_that_overlaps_the_old_run_leaves_no_record(rig: ScheduleRig) -> None:
+    """OQ-17：元の回と重なる予定は、起動し直しても始めず、missed にもしない。"""
+    record = await rig.loop.create(window())
+    await rig.run_for(70)
+    await rig.loop.update(record.id, window("12:02", "12:10"))
+    await rig.run_for(130)
+    await rig.restart(10)  # 新しい区間の途中
+    await rig.restart(600)  # 新しい区間も過ぎた
+    assert rig.results() == [("done", None)]
+    assert rig.sent()[-1] == (180, "release")
+
+
 # ---------------------------------------------------------------- skip_if
 
 
@@ -587,7 +636,8 @@ async def test_long_pause_resumes_the_window(rig: ScheduleRig) -> None:
     await rig.loop.create(replace(window("12:03", "12:04")))
     rig.clock.advance(3600)  # 区間ごと過ぎた
     await rig.tick()
-    assert len(rig.runs()) == 1
+    assert rig.results() == [("resumed", None), ("skipped", "missed")]
+    assert len(rig.sent()) == 1
 
 
 async def test_running_loop_wakes_up_by_itself(rig: ScheduleRig) -> None:

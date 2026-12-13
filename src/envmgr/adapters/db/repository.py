@@ -348,12 +348,12 @@ class SqliteRepository:
         )
         return [_run(r) for r in await self._all(statement)]
 
-    async def last_planned(self) -> dict[int, datetime]:
+    async def last_covered(self) -> dict[int, datetime]:
         t = ScheduleRun
-        rows = await self._all(
-            select(t.schedule_id, func.max(t.planned_at)).group_by(t.schedule_id)
-        )
-        return {schedule_id: from_ms(planned_at) for schedule_id, planned_at in rows}
+        # SQLite の2引数の min は、どちらかが NULL なら NULL
+        covered = func.coalesce(func.min(t.ended_at, t.ends_at), t.ends_at, t.planned_at)
+        rows = await self._all(select(t.schedule_id, func.max(covered)).group_by(t.schedule_id))
+        return {schedule_id: from_ms(at) for schedule_id, at in rows}
 
     async def token(self, token_hash: str) -> Identity | None:
         rows = await self._all(

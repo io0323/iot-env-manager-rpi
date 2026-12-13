@@ -18,7 +18,11 @@ from typing import Any, cast
 
 from iotspec.clock import Clock
 
-from envmgr.constants import RETENTION_SCHEDULE_RUNS_DAYS, SCHEDULE_LEASE_S
+from envmgr.constants import (
+    MISSED_WINDOW_DAYS,
+    RETENTION_SCHEDULE_RUNS_DAYS,
+    SCHEDULE_LEASE_S,
+)
 from envmgr.domain.holds import due_renewal, next_wake
 from envmgr.domain.schedules import (
     RENEW_EVERY,
@@ -301,7 +305,7 @@ class ScheduleLoop:
             return min(wakes, default=None)
 
     async def _fire_due(self, schedule_id: int, entry: _Entry, now: datetime) -> None:
-        missed = 0
+        missed = await self._miss_windows(entry, now)
         while (found := self._next(entry)).start <= now:
             if found.end is None:
                 if is_missed(found.start, now):
@@ -311,11 +315,21 @@ class ScheduleLoop:
                     await self.fire(schedule_id, found.start)
             elif now < found.start + RENEW_EVERY:
                 await self.fire(schedule_id, found.start)
-            elif now < found.end:  # 長く止まっていた（OS のスリープなど）
+            else:  # 長く止まっていた（OS のスリープなど）
                 await self._resume(schedule_id, found, now)
             entry.after = found.start
         if missed:
             logger.warning("過ぎた予定 %d 件を実行しない: schedule=%d", missed, schedule_id)
+
+    async def _miss_windows(self, entry: _Entry, now: datetime) -> int:
+        """実行しないまま区間ごと過ぎた window を missed として残す。何も送らない（OQ-19）。"""
+        missed = 0
+        while (found := self._next(entry)).end is not None and found.end <= now:
+            if now - found.start <= timedelta(days=MISSED_WINDOW_DAYS):
+                await self._miss(entry.record, found.start)
+                missed += 1
+            entry.after = found.start
+        return missed
 
     async def _miss(self, record: ScheduleRecord, planned_at: datetime) -> None:
         await self._store.add_run(
@@ -333,10 +347,10 @@ class ScheduleLoop:
         """
         await self._store.fail_unfinished_runs()
         oldest = now - timedelta(days=RETENTION_SCHEDULE_RUNS_DAYS)
-        last_planned = await self._repository.last_planned()
+        covered = await self._repository.last_covered()
         for record in await self._repository.schedules():
-            planned = last_planned.get(record.id, oldest)
-            self._entries[record.id] = _Entry(record, max(record.updated_at, planned, oldest))
+            after = max(record.updated_at, covered.get(record.id, oldest), oldest)
+            self._entries[record.id] = _Entry(record, after)
         for run in await self._repository.open_schedule_runs():
             assert run.ends_at is not None
             entry = self._entries.get(run.schedule_id)
@@ -351,21 +365,19 @@ class ScheduleLoop:
                 run.action,
                 next_grid(run.planned_at, now) - 1,
             )
-            entry.after = max(entry.after, run.ends_at)
         for schedule_id, entry in self._entries.items():
-            definition = entry.record.definition
-            if definition.trigger.end is None or not definition.enabled:
+            if entry.record.definition.trigger.end is None or not _enabled(entry):
                 continue
-            if schedule_id in self._windows:
+            if schedule_id in self._windows:  # 続きは最初の tick から
                 continue
-            found = current_window(definition.trigger, now, self._zone)
-            if found is None:
-                entry.after = max(entry.after, now - timedelta(microseconds=1))
-            elif found.start == now:
-                entry.after = now - timedelta(microseconds=1)
-            else:
-                await self._resume(schedule_id, found, now)  # 終えた行があれば何もしない
-                entry.after = max(entry.after, now)
+            missed = await self._miss_windows(entry, now)
+            if missed:
+                logger.warning("停止中に過ぎた区間 %d 件を記録: schedule=%d", missed, schedule_id)
+            # 区間の途中で作った・有効にしたものは、次の開始まで待つ（OQ-19）
+            found = self._next(entry)
+            if found.start < now:
+                await self._resume(schedule_id, found, now)
+                entry.after = found.start
 
     def _on_request_finished(self, record: RequestRecord) -> None:
         detail = None if record.status == "done" else record.detail or record.reason

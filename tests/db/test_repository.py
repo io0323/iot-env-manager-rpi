@@ -352,7 +352,7 @@ async def test_schedule_runs_are_unique_per_occurrence(ops: Operations) -> None:
     later = await ops.write.add_run(schedule_id=1, planned_at=at(90), action=action, result="sent")
     assert other is not None and later is not None
     assert await ops.read.open_schedule_runs() == [run]
-    assert await ops.read.last_planned() == {1: at(90), 2: at(60)}
+    assert await ops.read.last_covered() == {1: at(180), 2: at(60)}
 
     assert await ops.write.add_renewal(run.id, at(80), "a") is True
     assert await ops.write.add_renewal(run.id, at(80), "a") is False
@@ -361,7 +361,10 @@ async def test_schedule_runs_are_unique_per_occurrence(ops: Operations) -> None:
         assert await ops.write.add_renewal(run.id, at(seconds), "a")
         await ops.write.set_renewal_result(run.id, at(seconds), result)
     await ops.write.set_run_result(run.id, "rejected", "lower_priority")
+    await ops.write.end_run(run.id, at(170))
+    assert await ops.read.last_covered() == {1: at(170), 2: at(60)}  # 途中で止めた window
     await ops.write.end_run(run.id, at(181))
+    assert await ops.read.last_covered() == {1: at(180), 2: at(60)}
     assert await ops.read.open_schedule_runs() == []
     expected = replace(
         run,

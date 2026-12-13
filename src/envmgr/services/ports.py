@@ -134,8 +134,11 @@ class Repository(Protocol):
         """終わっていない window の実行。"""
         ...
 
-    async def last_planned(self) -> dict[int, datetime]:
-        """スケジュールごとの、記録のある最後の予定時刻。"""
+    async def last_covered(self) -> dict[int, datetime]:
+        """スケジュールごとの、記録のある回がいつまでを占めたか。この時刻までに始まる予定は見ない。
+
+        pulse と見送った予定は予定時刻、window は終えた時刻（終わりの予定時刻まで）。
+        """
         ...
 
     async def token(self, token_hash: str) -> Identity | None: ...
