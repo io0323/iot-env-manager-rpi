@@ -296,3 +296,38 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 | test_schedules.py::test_any_one_condition_skips | 条件が複数：1つ成立で見送り、すべて不成立なら送る、判定できない条件が混ざっても残りで決まる | 詳細 第7章、OQ-16 |
 | test_schedules.py::test_windows_missed_while_stopped_are_recorded・test_missed_windows_before_the_current_one・test_window_created_midway_waits_for_the_next_start | 停止中に丸ごと過ぎた window は、直近7日の分だけ skipped（missed）を残し、送信しない。途中で作ったものは次の開始まで待つ | 詳細 第7章、OQ-19 |
 | test_schedules.py::test_edited_window_that_overlaps_the_old_run_leaves_no_record | 編集のあとで起動し直しても、元の回と重なる予定は始めず、missed にもしない | 詳細 第7章、OQ-17 |
+| test_config.py::test_notification_settings・test_bad_notification_settings・test_empty_optional_settings_are_unset | 通知の設定：既定は両方なし、https の URL だけ、メールは一部だけの設定を断る。誤りの文言に秘密を出さない | 詳細 第10章、FR-08 |
+| test_thresholds.py | しきい値の YAML：片方だけでもよい、形の誤りは項目の名前付きで断る。超過時間を数える粒度の境界（90日） | 詳細 第9章「分析」・第10章 |
+| test_reports.py | レポートの期間：日本時間の0時、週は月曜から、作るのは翌朝6:00ちょうどから、直近7日分 | 詳細 第9章「レポート」、NFR-06 |
+| test_notifier.py（event） | warning 以上だけ、復旧コードの対、30分の抑制の境界、送った異常の復旧だけ、UPSTREAM_LOST は1回の断で1件 | 詳細 第9章「通知」、共通 #54 |
+| test_notifier.py（offline） | 5分続いたら1件（接続し直しても数え直さない）、5分未満は出さない、online で復旧。不明の機器は出さず gw-01 の1件にまとめる | 詳細 第9章「通知」、FR-08 |
+| test_notifier.py（要求・保持・DB・レポート） | failed と保持の異常終了は1件にまとめる、rejected・解除は出さない。DB に書けないときは記録できなくても送る | 詳細 第9章「通知」 |
+| test_notifier.py（送信） | 10・60・300秒で再送し、尽きたら failed。復旧は異常が届いてから。送り先ごとに独立。送り先がなければ記録だけ。例外の文言の URL をログに出さない | 詳細 第9章「通知」、D4 |
+| test_notifier.py（再起動） | 抑制・復旧・送りかけの通知を、起動し直しても引き継ぐ | 詳細 第9章「通知」 |
+| test_senders.py | Discord（respx）：本文の上限、@everyone を呼び出さない、URL をログ・例外に出さない。メール（aiosmtpd）：STARTTLS とログイン、暗号化できない・証明書の不正では送らない | 詳細 第9章「通知」、FR-08 |
+| test_lifecycle.py::test_notifications_are_wired_and_survive_a_restart | 受信 → 通知 → 記録がつながっている。次の起動でも続く | 詳細 第3章・第9章 |
+| test_lifecycle.py::test_missed_reports_are_made_after_a_start | 2日止まったあとの起動で、集約をそろえてから日次・週次を作り、知らせる | 詳細 第9章「レポート」 |
+| test_cli.py::test_report_command | `app04 report`：作り直しても行は増えない、作る時刻の前の期間は断る | 詳細 第9章 |
+
+### DB（tests/db）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_analytics.py | しきい値超過時間（ちょうどは数えない、fault を除く、1時間平均）、直前の期間との比較、CSV を分けて読んでも同じ中身 | 詳細 第9章「分析」、FR-05 |
+| test_reports.py（日次） | 0時の境界、統計・超過時間・線の切れ目・故障、warning 以上のイベントすべて、断のまとめ、要求とスケジュールの件数 | 詳細 第9章「レポート」、FR-10、共通 #54 |
+| test_reports.py（週次） | 日別の平均・最小・最大、前週比、イベントの件数 | 詳細 第9章「レポート」、FR-11 |
+| test_reports.py（HTML） | 同じ期間なら1バイトも変わらない、Plotly を埋め込まない、印刷用 CSS（A4 縦、図の途中で改ページしない）、文字列のエスケープ | 詳細 第9章「レポート」、D5 |
+| test_reports.py（作り直し） | 直近7日分まで、あるものは作らない、ファイルが消えたら作る、使い始める前は作らない、1つの失敗で止まらない | 詳細 第9章「レポート」 |
+| test_reports.py（定期処理） | 毎朝6:00（日本時間）、保持期間を過ぎたら行とファイルを消す | 詳細 第5章・第9章 |
+| test_repository.py::test_notifications・test_reports・test_tokens_are_listed_and_revoked | 通知・レポート・トークンの読み書き（SQLite とインメモリで同じ） | 詳細 第5章 |
+| test_maintenance.py::test_retention_boundaries | 通知1年・レポート2年の境界（表に追加） | 詳細 第5章 |
+
+### API・画面（tests/api）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_analytics.py | /stats の超過時間と比較、CSV（BOM、日本時間、ストリーミング、ファイル名）、/analytics の表示と入力の誤り | 詳細 第8章・第9章、FR-05 |
+| test_reports.py | 一覧（ページ送り）と本体、ログインが要る、ファイルがなければ 404 | 詳細 第8章・第9章、FR-10・11 |
+| test_settings.py（設定） | admin だけ、CSRF、秘密を出さない、しきい値の表示、テスト送信 | 詳細 第8章「認証と権限」 |
+| test_settings.py（トークン） | 平文は発行の応答に一度だけ（no-store、ログにも出さない）、発行したら使える、失効したら使えない | 詳細 第8章「認証と権限」 |
+| test_settings.py（通知の履歴） | 送り先が落ちていても /events に再送待ち・failed が出る、ページ送り | 詳細 第9章「通知」、D4 |
