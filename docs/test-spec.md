@@ -307,6 +307,7 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 | test_senders.py | Discord（respx）：本文の上限、@everyone を呼び出さない、URL をログ・例外に出さない。メール（aiosmtpd）：STARTTLS とログイン、暗号化できない・証明書の不正では送らない | 詳細 第9章「通知」、FR-08 |
 | test_lifecycle.py::test_notifications_are_wired_and_survive_a_restart | 受信 → 通知 → 記録がつながっている。次の起動でも続く | 詳細 第3章・第9章 |
 | test_lifecycle.py::test_missed_reports_are_made_after_a_start | 2日止まったあとの起動で、集約をそろえてから日次・週次を作り、知らせる | 詳細 第9章「レポート」 |
+| test_tasks.py | 裏のタスクが終わった直後に停止しても回り続けない（停止処理の無限ループ） | 詳細 第3章「停止の順序」 |
 | test_cli.py::test_report_command | `app04 report`：作り直しても行は増えない、作る時刻の前の期間は断る | 詳細 第9章 |
 
 ### DB（tests/db）
