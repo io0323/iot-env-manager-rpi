@@ -293,3 +293,4 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 | テスト | 確かめること | 根拠 |
 |---|---|---|
 | test_schedules.py::test_ended_window_is_not_resent | E・無効化・削除のあとに、その回の古い送り直しを再送しない。結果は期限まで待ち、release はいつもどおり再送する | 詳細 第7章、OQ-20 |
+| test_schedules.py::test_any_one_condition_skips | 条件が複数：1つ成立で見送り、すべて不成立なら送る、判定できない条件が混ざっても残りで決まる | 詳細 第7章、OQ-16 |

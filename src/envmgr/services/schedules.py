@@ -183,6 +183,7 @@ class ScheduleLoop:
         if run is None:
             logger.info("実行済みの予定: schedule=%d planned_at=%s", schedule_id, planned_at)
             return None
+        # どれか1つで見送る。判定できない条件は成立しないものとして扱う（OQ-16）
         if any(self._is_met(c) for c in definition.skip_if):
             await self._store.skip_run(run.id, "skip_if", self._clock.now())
             logger.info("予定を見送った（skip_if）: schedule=%d %s", schedule_id, planned_at)

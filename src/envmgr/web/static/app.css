@@ -62,6 +62,8 @@ button.quiet { min-height: 0; border-color: var(--line); color: var(--text); }
 .inputs input, .inputs select { width: 100%; }
 /* 単発・区間の、選んでいないほうの欄を隠す */
 .schedule:has([value=window]:checked) .for-pulse, .schedule:has([value=pulse]:checked) .for-window { display: none; }
+/* 見送りの条件は、使っている行と次の1行だけを見せる */
+.condition:has(option[value=""]:checked) + .condition:has(option[value=""]:checked) { display: none; }
 label.check { flex-direction: row; align-items: center; }
 a.button { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 16px; border: 1px solid var(--accent); border-radius: 6px; color: var(--accent); text-decoration: none; }
 .login { max-width: 360px; }

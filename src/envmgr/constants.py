@@ -131,8 +131,8 @@ PULSE_DURATION_MAX_S: Final = 600
 PULSE_GRACE_S: Final = 60
 """pulse を予定時刻からこの秒数以内に拾えば実行し、過ぎていたら skipped（missed）にする。"""
 SCHEDULE_NAME_MAX: Final = 64
-SCHEDULE_SKIP_IF_MAX: Final = 1
-"""skip_if の条件の数。2つ以上の組み合わせ方（AND・OR）が決まるまで1つだけ受け付ける（OQ-16）。"""
+SCHEDULE_SKIP_IF_MAX: Final = 4
+"""skip_if の条件の数。どれか1つが当てはまれば見送る（OQ-16）。"""
 
 # --- 認証（第8章「認証と権限」） ---
 SESSION_SECRET_MIN_BYTES: Final = 32

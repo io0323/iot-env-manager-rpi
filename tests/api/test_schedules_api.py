@@ -103,7 +103,7 @@ CONDITION = PULSE["skip_if"][0]
         (changed(PULSE, "action", target="Bad Device"), "action.target"),
         (changed(PULSE, "action", actuator="Bad Name"), "action.actuator"),
         ({**PULSE, "skip_if": [{**CONDITION, "op": "=="}]}, "pulse.skip_if.0.op"),
-        ({**PULSE, "skip_if": [CONDITION, CONDITION]}, "pulse.skip_if"),
+        ({**PULSE, "skip_if": [CONDITION] * 5}, "pulse.skip_if"),
         (changed(WINDOW, "trigger", end="12:01"), "window.trigger"),
         (changed(WINDOW, "trigger", start="22:00", end="06:00"), "window.trigger"),
         (changed(WINDOW, "action", duration_s=20), "window.action.duration_s"),
@@ -114,6 +114,13 @@ async def test_validation(http: httpx.AsyncClient, body: dict[str, Any], name: s
         errors = problem(response, 422, "validation-error")["errors"]
         assert name in [e["name"] for e in errors]
     assert (await http.get(PATH)).json()["items"] == []
+
+
+async def test_up_to_four_conditions(http: httpx.AsyncClient) -> None:
+    conditions = [{**CONDITION, "value": v} for v in (50, 60, 70, 80)]
+    created = await http.post(PATH, json={**PULSE, "skip_if": conditions})
+    assert created.status_code == 201
+    assert (await http.get(f"{PATH}/1")).json()["skip_if"] == conditions
 
 
 async def test_duration_limits_are_accepted(http: httpx.AsyncClient) -> None:

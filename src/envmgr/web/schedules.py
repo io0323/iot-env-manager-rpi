@@ -83,7 +83,7 @@ class _Schedule(_Input):
     skip_if: list[ConditionIn] = Field(
         default=[],
         max_length=SCHEDULE_SKIP_IF_MAX,
-        description="実行直前の最新値が当てはまれば見送る。組み合わせ方が未決のため、いまは1つまで",
+        description="実行直前の最新値がどれか1つに当てはまれば見送る。判定できない条件は数えない",
     )
 
     @property

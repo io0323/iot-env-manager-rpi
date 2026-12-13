@@ -372,6 +372,33 @@ async def test_skip_if_that_cannot_be_judged_is_sent(rig: ScheduleRig, case: str
     assert rig.results() == [("done", None)]
 
 
+OTHERS = (
+    Condition(CPP, "lux", ">=", 100),  # 受信していないチャネル：判定できない
+    Condition("mcu-c-01", "soil", ">=", 0),  # 知らない機器：判定できない
+)
+
+
+@pytest.mark.parametrize(
+    ("conditions", "result"),
+    [
+        ((Condition(CPP, "soil", "<", 10), WET), ("skipped", "skip_if")),
+        ((*OTHERS, WET), ("skipped", "skip_if")),
+        ((Condition(CPP, "soil", "<", 10), Condition(CPP, "soil", ">", 90)), ("done", None)),
+        ((*OTHERS, Condition(CPP, "soil", "<", 10)), ("done", None)),
+        (OTHERS, ("done", None)),
+    ],
+)
+async def test_any_one_condition_skips(
+    rig: ScheduleRig, conditions: tuple[Condition, ...], result: tuple[str, str | None]
+) -> None:
+    """OQ-16：どれか1つが成立したら見送る。判定できない条件は成立しないものとして扱う。"""
+    await rig.loop.create(pulse(skip_if=conditions))
+    rig.clock.advance(55)
+    await rig.soil(60)
+    await rig.run_for(6)
+    assert rig.results() == [result]
+
+
 def test_operators() -> None:
     met = {
         op: [Condition(CPP, "soil", op, 60).holds(v) for v in (59, 60, 61)]
