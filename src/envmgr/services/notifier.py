@@ -44,6 +44,7 @@ from envmgr.services.records import (
     RequestRecord,
 )
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = ["Notifier"]
@@ -311,8 +312,7 @@ class Notifier:
 
     async def settle(self) -> None:
         """始めた記録と送信が終わるまで待つ。"""
-        while pending := [*self._saves, *self._sends]:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await wait_all(self._saves, self._sends)
 
     async def restore(self, now: datetime) -> None:
         """前回の起動の続き：30分の抑制、復旧を待つ通知、送り終えていない通知。"""

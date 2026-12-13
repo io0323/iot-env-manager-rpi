@@ -21,6 +21,7 @@ from envmgr.domain.holds import EndReason, due_renewal, next_wake, until_error
 from envmgr.services.ports import OperationStore
 from envmgr.services.records import HoldRecord, RequestRecord
 from envmgr.services.requests import Command, NotAcceptingError, RequestTracker
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = ["HoldActiveError", "HoldManager", "HoldUntilError"]
@@ -228,8 +229,7 @@ class HoldManager:
 
     async def settle(self) -> None:
         """始めた書き込みが終わるまで待つ。"""
-        while self._saves:
-            await asyncio.gather(*self._saves, return_exceptions=True)
+        await wait_all(self._saves)
 
     async def restore(self, now: datetime) -> None:
         """前回の起動で続いていた保持を ended（restarted）にする。再開はしない（D1）。"""

@@ -39,6 +39,7 @@ from envmgr.domain.requests import (
 from envmgr.services.ports import OperationStore
 from envmgr.services.records import RequestRecord
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = [
@@ -344,8 +345,7 @@ class RequestTracker:
 
     async def settle(self) -> None:
         """始めた送信と書き込みが終わるまで待つ。"""
-        while pending := [*self._sends, *self._saves]:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await wait_all(self._sends, self._saves)
 
     async def restore(self, now: datetime) -> None:
         """前回の起動で終わらなかった要求を failed（restarted）にする。起動時に一度だけ呼ぶ。"""

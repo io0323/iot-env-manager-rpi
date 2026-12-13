@@ -40,6 +40,7 @@ from envmgr.services.ports import Repository, ScheduleStore
 from envmgr.services.records import RequestRecord, ScheduleRecord, ScheduleRunRecord
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.requests import Command, NotAcceptingError, RequestTracker, ScheduleRef
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = ["ScheduleLoop"]
@@ -406,8 +407,7 @@ class ScheduleLoop:
 
     async def settle(self) -> None:
         """始めた書き込みが終わるまで待つ。"""
-        while self._saves:
-            await asyncio.gather(*self._saves, return_exceptions=True)
+        await wait_all(self._saves)
 
     def start(self) -> None:
         self._ticker.start()
