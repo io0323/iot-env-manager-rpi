@@ -1,10 +1,11 @@
-"""要求・保持・スケジュールの書き込み（OperationStore・ScheduleStore の実装）。
+"""計測値と機器の状態のほかの書き込み（OperationStore・ScheduleStore・NotificationStore など）。
 
 すべて DbWriter.submit を通す（第5章）。
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -14,27 +15,34 @@ from sqlalchemy.dialects import sqlite
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from envmgr.adapters.db.models import (
+    ApiToken,
     Hold,
+    Notification,
+    Report,
     Request,
     Schedule,
     ScheduleRun,
     ScheduleRunRenewal,
     User,
 )
+from envmgr.adapters.db.store import insert_token
 from envmgr.adapters.db.time import to_ms
 from envmgr.domain.access import Role
 from envmgr.domain.holds import EndReason
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT, RequestStatus
 from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.services.records import (
     HoldRecord,
+    NotificationRecord,
+    ReportRecord,
     RequestRecord,
     ScheduleRecord,
     ScheduleRunRecord,
 )
 from envmgr.services.writer import DbWriter
 
-__all__ = ["SqliteOperations", "insert_user"]
+__all__ = ["SqliteOperations", "insert_user", "upsert_report"]
 
 
 def _progress_columns(r: RequestRecord) -> dict[str, Any]:
@@ -173,6 +181,54 @@ async def _fail_unfinished_runs(conn: AsyncConnection) -> None:
         .where(ScheduleRunRenewal.result == "sent")
         .values(result="failed")
     )
+
+
+async def _add_notifications(
+    records: Sequence[NotificationRecord], conn: AsyncConnection
+) -> list[int]:
+    ids = []
+    for r in records:
+        values = {
+            "channel": r.channel,
+            "dedupe_key": r.dedupe_key,
+            "kind": r.kind,
+            "title": r.title,
+            "body": r.body,
+            "created_at": to_ms(r.created_at),
+            "sent_at": to_ms(r.sent_at),
+            "attempts": r.attempts,
+            "status": r.status,
+        }
+        key = (await conn.execute(insert(Notification).values(**values))).inserted_primary_key
+        assert key is not None
+        ids.append(int(key[0]))
+    return ids
+
+
+async def upsert_report(
+    conn: AsyncConnection,
+    *,
+    kind: ReportKind,
+    period_start: datetime,
+    period_end: datetime,
+    path: str,
+    created_at: datetime,
+) -> ReportRecord:
+    """レポートの記録。同じ種類・期間の行があれば置き換える（id は変えない）。"""
+    changed = {"path": path, "created_at": to_ms(created_at)}
+    statement = (
+        sqlite.insert(Report)
+        .values(
+            kind=kind,
+            period_start=to_ms(period_start),
+            period_end=to_ms(period_end),
+            **changed,
+        )
+        .on_conflict_do_update(index_elements=["kind", "period_start"], set_=changed)
+        .returning(Report.id)
+    )
+    report_id = (await conn.execute(statement)).scalar_one()
+    return ReportRecord(report_id, kind, period_start, period_end, path, created_at)
 
 
 async def insert_user(
@@ -315,3 +371,43 @@ class SqliteOperations:
 
     async def fail_unfinished_runs(self) -> None:
         await self._writer.submit(_fail_unfinished_runs)
+
+    # ------------------------------------------------------------ 通知・レポート・トークン
+
+    async def add_notifications(self, records: Sequence[NotificationRecord]) -> list[int]:
+        return await self._writer.submit(partial(_add_notifications, records))
+
+    async def save_notification(self, record: NotificationRecord) -> None:
+        statement = (
+            update(Notification)
+            .where(Notification.id == record.id)
+            .values(status=record.status, attempts=record.attempts, sent_at=to_ms(record.sent_at))
+        )
+        await self._writer.submit(partial(_execute, statement))
+
+    async def save_report(
+        self,
+        *,
+        kind: ReportKind,
+        period_start: datetime,
+        period_end: datetime,
+        path: str,
+        created_at: datetime,
+    ) -> ReportRecord:
+        return await self._writer.submit(
+            lambda conn: upsert_report(
+                conn,
+                kind=kind,
+                period_start=period_start,
+                period_end=period_end,
+                path=path,
+                created_at=created_at,
+            )
+        )
+
+    async def add_token(self, name: str, role: Role, token_hash: str, at: datetime) -> None:
+        await self._writer.submit(lambda conn: insert_token(conn, name, role, token_hash, at))
+
+    async def delete_token(self, token_id: int) -> None:
+        statement = delete(ApiToken).where(ApiToken.id == token_id)
+        await self._writer.submit(partial(_execute, statement))

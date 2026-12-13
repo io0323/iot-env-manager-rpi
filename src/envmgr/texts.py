@@ -1,33 +1,65 @@
-"""画面の文言（詳細設計 第6章「画面での結果の表示」の表、OQ-15）。
+"""画面・レポート・通知の文言（詳細設計 第6章「画面での結果の表示」の表、OQ-15）。
 
 failed は「実行を確認できませんでした」と書き、「実行されなかった」とは書かない（共通仕様 #62）。
 """
 
 from __future__ import annotations
 
+import json
+from datetime import date, datetime, tzinfo
 from typing import Final
 
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT
 from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
-from envmgr.services.records import RequestRecord, ScheduleRunRecord
+from envmgr.domain.stats import Comparison
+from envmgr.domain.thresholds import Exceeded, Threshold
+from envmgr.services.records import (
+    EventRecord,
+    HoldRecord,
+    NotificationRecord,
+    ReportRecord,
+    RequestRecord,
+    ScheduleRunRecord,
+)
 
 __all__ = [
+    "CHANNEL",
     "DEVICE_STATUS",
     "END_REASON",
     "OPERATOR",
     "ORIGIN",
+    "REPORT_KIND",
+    "REQUEST_ORIGIN",
     "REQUEST_STATUS",
+    "RESOLUTION",
     "RUN_RESULT",
     "SCHEDULE_MODE",
+    "TEST_NOTICE",
     "WEEKDAYS",
+    "comparison_text",
     "describe_action",
     "describe_condition",
     "describe_operation",
     "describe_trigger",
+    "event_alert",
+    "event_details",
+    "exceeded_lines",
+    "hold_alert",
     "late_text",
+    "notification_status",
+    "number",
+    "offline_alert",
+    "online_again",
     "reason_text",
+    "recovered_event",
+    "report_notice",
+    "report_title",
+    "request_alert",
     "result_text",
     "run_text",
+    "weekday",
+    "write_alert",
 ]
 
 DEVICE_STATUS: Final = {"online": "online", "offline": "offline", "unknown": "状態不明"}
@@ -84,6 +116,7 @@ _SKIPPED: Final = {
     "skip_if": "見送りの条件に当てはまったため、送っていません",
     "missed": "予定の時刻を60秒より長く過ぎていたため、送っていません",
 }
+RESOLUTION: Final = {"raw": "生の値", "1m": "1分平均", "1h": "1時間平均"}
 OPERATOR: Final = {">=": "以上", "<=": "以下", ">": "より大きい", "<": "より小さい"}
 
 
@@ -161,3 +194,123 @@ def run_text(run: ScheduleRunRecord) -> str:
     if run.result == "failed":
         return f"実行を確認できませんでした（{_explain(run.detail)}）"
     return ""
+
+
+# ---------------------------------------------------------------- 分析
+
+
+def number(value: float | None) -> str:
+    """表に出す数値（有効数字5桁）。"""
+    return "—" if value is None else f"{value:.5g}"
+
+
+def exceeded_lines(threshold: Threshold | None, exceeded: Exceeded | None) -> list[str]:
+    """しきい値ごとの超過時間。しきい値がなければ空。"""
+    if threshold is None or exceeded is None:
+        return []
+    lines = []
+    if exceeded.high_min is not None:
+        lines.append(f"上限 {threshold.high:g} を超過：{exceeded.high_min}分")
+    if exceeded.low_min is not None:
+        lines.append(f"下限 {threshold.low:g} を下回り：{exceeded.low_min}分")
+    return lines
+
+
+def comparison_text(comparison: Comparison | None, unit: str) -> str:
+    """平均の差と変化率。"""
+    if comparison is None:
+        return "比べる値がありません"
+    text = f"{comparison.diff:+.4g} {unit}"
+    return text if comparison.rate is None else f"{text}（{comparison.rate:+.1%}）"
+
+
+# ---------------------------------------------------------------- レポートと通知
+# 文面は設計にない。仮のもの（OQ-23）
+
+REQUEST_ORIGIN: Final = {
+    "manual": "手動",
+    "hold": "保持",
+    "schedule": "スケジュール",
+    "approval": "EMERGENCY の解除",
+}
+REPORT_KIND: Final = {"daily": "日次レポート", "weekly": "週次レポート"}
+CHANNEL: Final = {"discord": "Discord", "email": "メール", "none": "送り先なし"}
+TEST_NOTICE: Final = ("テスト送信", "作品04（app-01）の通知のテストです。")
+
+
+def _time(value: datetime, zone: tzinfo) -> str:
+    return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def event_details(event: EventRecord) -> list[str]:
+    """値・message・detail を1行ずつ。"""
+    lines = []
+    if event.channel is not None:
+        value = "" if event.value is None else f" = {event.value:g}"
+        lines.append(f"チャネル：{event.channel}{value}")
+    if event.message is not None:
+        lines.append(event.message)
+    if event.detail is not None:
+        lines.append(f"detail：{json.dumps(event.detail, ensure_ascii=False)}")
+    return lines
+
+
+def _event_body(event: EventRecord, zone: tzinfo) -> str:
+    return "\n".join([f"時刻：{_time(event.ts, zone)}", *event_details(event)])
+
+
+def event_alert(event: EventRecord, zone: tzinfo) -> tuple[str, str]:
+    return f"[{event.severity}] {event.device_id} {event.code}", _event_body(event, zone)
+
+
+def recovered_event(event: EventRecord, zone: tzinfo) -> tuple[str, str]:
+    return f"[復旧] {event.device_id} {event.code}", _event_body(event, zone)
+
+
+def offline_alert(device_id: str, since: datetime, zone: tzinfo) -> tuple[str, str]:
+    return f"{device_id} が offline です", f"{_time(since, zone)} から続いています。"
+
+
+def online_again(device_id: str, at: datetime, zone: tzinfo) -> tuple[str, str]:
+    return f"[復旧] {device_id} が online に戻りました", f"時刻：{_time(at, zone)}"
+
+
+def request_alert(record: RequestRecord) -> tuple[str, str]:
+    origin = ORIGIN[record.origin]
+    body = describe_operation(record) + (f"（{origin}）" if origin else "")
+    return "要求の実行を確認できませんでした", f"{body}\n{reason_text(record)}"
+
+
+def hold_alert(hold: HoldRecord) -> tuple[str, str]:
+    body = f"{hold.target} {hold.actuator_id} を {hold.level / 10:g}%"
+    return "保持が途中で終わりました", f"{body}\n{END_REASON[hold.end_reason or 'failed']}"
+
+
+def write_alert(records: int) -> tuple[str, str]:
+    return "DB に書き込めません", f"再試行しても書けず、{records}件の記録を捨てました。"
+
+
+def weekday(day: date) -> str:
+    return WEEKDAYS[DAYS[day.weekday()]]
+
+
+def report_title(kind: ReportKind, first: date) -> str:
+    """例：日次レポート 2026-12-11（金）、週次レポート 2026-12-07（月）の週。"""
+    title = f"{REPORT_KIND[kind]} {first}（{weekday(first)}）"
+    return f"{title}の週" if kind == "weekly" else title
+
+
+def report_notice(report: ReportRecord, zone: tzinfo) -> tuple[str, str]:
+    first = report.period_start.astimezone(zone).date()
+    title = f"{report_title(report.kind, first)} を作りました"
+    return title, f"画面の /reports/{report.id} で見られます。"
+
+
+def notification_status(record: NotificationRecord) -> str:
+    if record.status == "sent":
+        return "送信済み"
+    if record.status == "off":
+        return "記録のみ"
+    if record.status == "failed":
+        return f"送れませんでした（{record.attempts}回）"
+    return "送信待ち" if record.attempts == 0 else f"再送待ち（{record.attempts}回失敗）"

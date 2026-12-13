@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} - app04</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm; }
+    * { box-sizing: border-box; }
+    :root { color-scheme: light; }
+    body { max-width: 182mm; margin: 0 auto; padding: 12px; background: #ffffff; color: #191919; font: 14px/1.5 system-ui, sans-serif; }
+    h1 { font-size: 1.5rem; margin: 8px 0; }
+    h2 { font-size: 1.15rem; margin: 24px 0 8px; }
+    h3 { font-size: .95rem; margin: 12px 0 0; overflow-wrap: anywhere; }
+    p { margin: 4px 0; }
+    .sub { color: #5f5f5f; font-size: .85rem; }
+    .scroll { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; font-size: .8rem; }
+    th, td { padding: 4px 6px; border-bottom: 1px solid #d8d8d8; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    .scroll table { min-width: 640px; }
+    .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .time { white-space: nowrap; }
+    @media print {
+      body { max-width: none; padding: 0; }
+      .screen { display: none; }
+      .scroll { overflow: visible; }
+      h2, h3, .lead { break-after: avoid; }
+      figure, tr { break-inside: avoid; }
+    }
+    figure { margin: 0; }
+  </style>
+  <script src="/static/vendor/plotly.min.js"></script>
+</head>
+<body>
+<p class="screen"><a href="/reports">レポートの一覧</a></p>
+<h1>{{ title }}</h1>
+<p>対象：{{ local(period.start) }} 〜 {{ local(period.end) }}（{{ period.zone }}）</p>
+{% block body %}{% endblock %}
+</body>
+</html>

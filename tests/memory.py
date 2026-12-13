@@ -14,12 +14,14 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from envmgr.domain.access import Identity
+from envmgr.domain.access import Identity, Role
 from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT, RequestStatus
 from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.domain.stats import Resolution, Summary
+from envmgr.domain.thresholds import BUCKET_MINUTES, Exceeded, ExceedResolution, Threshold
 from envmgr.services.ports import DbOp
 from envmgr.services.records import (
     ActuatorRecord,
@@ -29,12 +31,15 @@ from envmgr.services.records import (
     DeviceRecord,
     EventRecord,
     HoldRecord,
+    NotificationRecord,
     RawPoint,
     ReadingRecord,
     Record,
+    ReportRecord,
     RequestRecord,
     ScheduleRecord,
     ScheduleRunRecord,
+    TokenRecord,
     UserRecord,
 )
 
@@ -48,7 +53,7 @@ class MemoryRepository:
         self.event_rows: dict[str, EventRecord] = {}
         self.skews: list[ClockSkewRecord] = []
         self.buckets: dict[tuple[Resolution, str, str, datetime], Summary] = {}
-        self.tokens: dict[str, Identity] = {}
+        self.identities: dict[str, Identity] = {}
         self.users: dict[str, UserRecord] = {}
         self.requests_by_id: dict[str, RequestRecord] = {}
         self.holds_by_id: dict[int, HoldRecord] = {}
@@ -57,6 +62,9 @@ class MemoryRepository:
         self.runs_by_id: dict[int, ScheduleRunRecord] = {}
         self.renewals: dict[tuple[int, datetime], tuple[str, RunResult]] = {}
         """(run_id, planned_at) → (request_id, result)。"""
+        self.notifications_by_id: dict[int, NotificationRecord] = {}
+        self.reports_by_id: dict[int, ReportRecord] = {}
+        self.token_rows: dict[int, tuple[TokenRecord, str]] = {}
         self.batches: list[list[Record]] = []
         """write_batch に成功した呼び出しの中身。"""
         self.failures: list[Exception] = []
@@ -170,6 +178,23 @@ class MemoryRepository:
             fault_count=sum(p.fault_count for p in parts),
         )
 
+    async def exceeded(
+        self,
+        device_id: str,
+        channel: str,
+        start: datetime,
+        end: datetime,
+        resolution: ExceedResolution,
+        threshold: Threshold,
+    ) -> Exceeded:
+        rows = self._buckets(device_id, channel, start, end, resolution)
+        means = [s.mean for _, s in rows if s.mean is not None]
+        high, low, minutes = threshold.high, threshold.low, BUCKET_MINUTES[resolution]
+        return Exceeded(
+            None if high is None else minutes * sum(m > high for m in means),
+            None if low is None else minutes * sum(m < low for m in means),
+        )
+
     async def events(
         self,
         *,
@@ -262,12 +287,50 @@ class MemoryRepository:
         rows = [r for r in self.runs_by_id.values() if r.ends_at and r.ended_at is None]
         return sorted(rows, key=lambda r: (r.planned_at, r.id))
 
-    async def last_planned(self) -> dict[int, datetime]:
-        rows = sorted(self.runs_by_id.values(), key=lambda r: r.planned_at)
-        return {r.schedule_id: r.planned_at for r in rows}
+    async def last_covered(self) -> dict[int, datetime]:
+        def covered(r: ScheduleRunRecord) -> datetime:
+            if r.ends_at is None:
+                return r.planned_at
+            return min(r.ends_at, r.ended_at or r.ends_at)
+
+        rows = sorted(self.runs_by_id.values(), key=covered)
+        return {r.schedule_id: covered(r) for r in rows}
+
+    async def notifications(
+        self, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[NotificationRecord]:
+        rows = [((r.created_at, r.id or 0), r) for r in self.notifications_by_id.values()]
+        rows.sort(key=lambda row: row[0], reverse=True)
+        return [r for key, r in rows if before is None or key < before][:limit]
+
+    async def last_notifications(self) -> list[NotificationRecord]:
+        last = {
+            (r.dedupe_key, r.channel, r.kind): r
+            for r in self.notifications_by_id.values()
+            if r.kind in ("alert", "recovery")
+        }
+        return sorted(last.values(), key=lambda r: r.id or 0)
+
+    async def pending_notifications(self) -> list[NotificationRecord]:
+        return [r for r in self.notifications_by_id.values() if r.status == "pending"]
+
+    async def reports(
+        self, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[ReportRecord]:
+        rows = sorted(self.reports_by_id.values(), key=lambda r: (r.period_end, r.id), reverse=True)
+        return [r for r in rows if before is None or (r.period_end, r.id) < before][:limit]
+
+    async def report(self, report_id: int) -> ReportRecord | None:
+        return self.reports_by_id.get(report_id)
+
+    async def reports_created_before(self, limit: datetime) -> list[ReportRecord]:
+        return [r for r in self.reports_by_id.values() if r.created_at < limit]
+
+    async def tokens(self) -> list[TokenRecord]:
+        return [record for record, _ in self.token_rows.values()]
 
     async def token(self, token_hash: str) -> Identity | None:
-        return self.tokens.get(token_hash)
+        return self.identities.get(token_hash)
 
     async def user(self, name: str) -> UserRecord | None:
         return self.users.get(name)
@@ -402,3 +465,45 @@ class MemoryRepository:
         for key, (request_id, result) in list(self.renewals.items()):
             if result == "sent":
                 self.renewals[key] = (request_id, "failed")
+
+    # ------------------------------------------------------------ 通知・レポート・トークン
+
+    async def add_notifications(self, records: Sequence[NotificationRecord]) -> list[int]:
+        self._fail_if_told()
+        ids = []
+        for r in records:
+            id_ = len(self.notifications_by_id) + 1
+            self.notifications_by_id[id_] = replace(r, id=id_)
+            ids.append(id_)
+        return ids
+
+    async def save_notification(self, record: NotificationRecord) -> None:
+        self._fail_if_told()
+        assert record.id in self.notifications_by_id
+        self.notifications_by_id[record.id] = record
+
+    async def save_report(
+        self,
+        *,
+        kind: ReportKind,
+        period_start: datetime,
+        period_end: datetime,
+        path: str,
+        created_at: datetime,
+    ) -> ReportRecord:
+        key = (kind, period_start)
+        same = [r.id for r in self.reports_by_id.values() if (r.kind, r.period_start) == key]
+        id_ = same[0] if same else len(self.reports_by_id) + 1
+        record = ReportRecord(id_, kind, period_start, period_end, path, created_at)
+        self.reports_by_id[id_] = record
+        return record
+
+    async def add_token(self, name: str, role: Role, token_hash: str, at: datetime) -> None:
+        id_ = max(self.token_rows, default=0) + 1
+        self.token_rows[id_] = (TokenRecord(id_, name, role, at), token_hash)
+        self.identities[token_hash] = Identity("token", name, role)
+
+    async def delete_token(self, token_id: int) -> None:
+        row = self.token_rows.pop(token_id, None)
+        if row is not None:
+            del self.identities[row[1]]

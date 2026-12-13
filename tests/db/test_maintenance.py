@@ -293,6 +293,8 @@ async def test_retention_boundaries(store: SqliteStore, write_engine: AsyncEngin
         "holds": ("started_at", 365),
         "schedule_runs": ("planned_at", 365),
         "schedule_run_renewals": ("planned_at", 365),
+        "notifications": ("created_at", 365),
+        "reports": ("created_at", 730),
     }
     assert expire_targets() == list(days)
     ms = timedelta(milliseconds=1)
@@ -320,6 +322,18 @@ async def test_retention_boundaries(store: SqliteStore, write_engine: AsyncEngin
             run_id = await _add_run(run, conn)
             renewal = {"run_id": run_id, "planned_at": planned_at, "request_id": "r"}
             await _add_renewal({**renewal, "result": "done"}, conn)
+            notice = {
+                "dedupe_key": "k",
+                "channel": "none",
+                "kind": "alert",
+                "status": "off",
+                "attempts": 0,
+            }
+            notice |= {"title": "t", "body": "b", "created_at": planned_at}
+            await conn.execute(Base.metadata.tables["notifications"].insert(), notice)
+            report = {"kind": "daily", "period_start": i, "period_end": i + 1, "path": "x"}
+            report["created_at"] = to_ms(now - 730 * DAY - offset)
+            await conn.execute(Base.metadata.tables["reports"].insert(), report)
         for table in ("readings_1m", "readings_1h"):
             for offset in (timedelta(0), ms):
                 await conn.execute(

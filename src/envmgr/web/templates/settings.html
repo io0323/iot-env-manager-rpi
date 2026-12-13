@@ -1,0 +1,52 @@
+{% extends "layout.html" %}
+{% block title %}設定{% endblock %}
+{% block main %}
+<h1>設定</h1>
+
+<h2>通知の送り先</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>送り先</th><th>状態</th><th>テスト</th></tr></thead>
+    <tbody>
+      {% for channel, enabled in destinations %}
+      <tr>
+        <td>{{ texts.CHANNEL[channel] }}</td>
+        <td>{% if enabled %}<span class="mark online">有効</span>{% else %}<span class="mark">無効</span>{% endif %}</td>
+        <td>
+          <button type="button"{% if not enabled %} disabled{% endif %} hx-post="/partials/settings/notifications/{{ channel }}/test" hx-target="#test-{{ channel }}">テスト送信</button>
+          <div id="test-{{ channel }}" role="status"></div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="sub">送り先は環境変数（APP04_NOTIFY_DISCORD_URL、APP04_NOTIFY_SMTP_*）で設定し、起動し直すと変わります。どちらも無効でも、通知の記録は「<a href="/events/notifications">通知の履歴</a>」に残ります。</p>
+
+<h2>表示用のしきい値</h2>
+{% if thresholds %}
+<div class="scroll">
+  <table>
+    <thead><tr><th>チャネル</th><th>下限</th><th>上限</th></tr></thead>
+    <tbody>
+      {% for (device, channel), t in thresholds %}
+      <tr><td>{{ device }}/{{ channel }}</td><td>{{ texts.number(t.low) }}</td><td>{{ texts.number(t.high) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p>設定されていません。</p>
+{% endif %}
+<p class="sub">分析とレポートの、しきい値超過時間に使います。作品03の警報のしきい値とは別のものです。{% if thresholds_file %}{{ thresholds_file }} を起動時に読んだ内容です。{% else %}環境変数 APP04_THRESHOLDS_FILE に YAML のファイルを指定します。{% endif %}</p>
+
+<h2>API トークン</h2>
+<form hx-post="/partials/settings/tokens" hx-target="#tokens" class="row">
+  <label>名前 <input name="name" required maxlength="{{ name_max }}" autocomplete="off"></label>
+  <label>役割
+    <select name="role">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select>
+  </label>
+  <button type="submit">発行</button>
+</form>
+<div id="tokens">{% with issued = none %}{% include "partials/tokens.html" %}{% endwith %}</div>
+{% endblock %}

@@ -81,6 +81,29 @@ def test_seed_history_command(new_db: Path, capsys: pytest.CaptureFixture[str]) 
     assert "readings_raw: " in out and "readings_1h: " in out
 
 
+def test_report_command(
+    new_db: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """手で作る。もう一度作っても行は増えない。作る時刻の前の期間は断る。"""
+    data_dir = new_db.parent / "data"
+    monkeypatch.setenv("APP04_DATA_DIR", str(data_dir))
+    assert main(["db", "upgrade"]) == EXIT_OK
+    command = ["report", "--kind", "weekly", "--date", "2026-01-07"]
+    for _ in range(2):
+        capsys.readouterr()
+        assert main(command) == EXIT_OK
+        path = Path(capsys.readouterr().out.strip())
+        assert path == data_dir / "reports/2026/weekly-2026-01-05.html" and path.is_file()
+    with sqlite3.connect(new_db) as conn:
+        assert conn.execute("SELECT kind, path FROM reports").fetchall() == [
+            ("weekly", "reports/2026/weekly-2026-01-05.html")
+        ]
+    assert main([*command[:-1], "2999-01-01"]) == EXIT_CONFIG_ERROR
+    assert "2999-01-07 06:00 から作れる" in capsys.readouterr().err
+    monkeypatch.setenv("APP04_THRESHOLDS_FILE", str(data_dir / "none.yaml"))
+    assert main(command) == EXIT_CONFIG_ERROR
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -91,6 +114,8 @@ def test_seed_history_command(new_db: Path, capsys: pytest.CaptureFixture[str]) 
         ["token", "create", "--role", "viewer", "--name", " "],
         ["user", "create", "--role", "root", "--name", "x"],
         ["user", "create", "--role", "viewer", "--name", "x" * 65],
+        ["report", "--kind", "monthly", "--date", "2026-12-11"],
+        ["report", "--kind", "daily", "--date", "12/11"],
         ["token"],
         ["db"],
     ],

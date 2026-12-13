@@ -18,7 +18,11 @@ from typing import Any, cast
 
 from iotspec.clock import Clock
 
-from envmgr.constants import RETENTION_SCHEDULE_RUNS_DAYS, SCHEDULE_LEASE_S
+from envmgr.constants import (
+    MISSED_WINDOW_DAYS,
+    RETENTION_SCHEDULE_RUNS_DAYS,
+    SCHEDULE_LEASE_S,
+)
 from envmgr.domain.holds import due_renewal, next_wake
 from envmgr.domain.schedules import (
     RENEW_EVERY,
@@ -36,6 +40,7 @@ from envmgr.services.ports import Repository, ScheduleStore
 from envmgr.services.records import RequestRecord, ScheduleRecord, ScheduleRunRecord
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.requests import Command, NotAcceptingError, RequestTracker, ScheduleRef
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = ["ScheduleLoop"]
@@ -183,6 +188,7 @@ class ScheduleLoop:
         if run is None:
             logger.info("実行済みの予定: schedule=%d planned_at=%s", schedule_id, planned_at)
             return None
+        # どれか1つで見送る。判定できない条件は成立しないものとして扱う（OQ-16）
         if any(self._is_met(c) for c in definition.skip_if):
             await self._store.skip_run(run.id, "skip_if", self._clock.now())
             logger.info("予定を見送った（skip_if）: schedule=%d %s", schedule_id, planned_at)
@@ -270,6 +276,8 @@ class ScheduleLoop:
     ) -> None:
         await self._store.end_run(window.run_id, now)
         del self._windows[window.schedule_id]
+        # 応答待ちの送り直しが release のあとに届かないようにする（OQ-20）
+        self._tracker.stop_resending(schedule_id=window.schedule_id)
         if release:
             command = Command(window.action.target, "release", {"id": window.action.actuator})
             await self._send(ScheduleRef(window.schedule_id, planned_at), command, None)
@@ -298,7 +306,7 @@ class ScheduleLoop:
             return min(wakes, default=None)
 
     async def _fire_due(self, schedule_id: int, entry: _Entry, now: datetime) -> None:
-        missed = 0
+        missed = await self._miss_windows(entry, now)
         while (found := self._next(entry)).start <= now:
             if found.end is None:
                 if is_missed(found.start, now):
@@ -308,11 +316,21 @@ class ScheduleLoop:
                     await self.fire(schedule_id, found.start)
             elif now < found.start + RENEW_EVERY:
                 await self.fire(schedule_id, found.start)
-            elif now < found.end:  # 長く止まっていた（OS のスリープなど）
+            else:  # 長く止まっていた（OS のスリープなど）
                 await self._resume(schedule_id, found, now)
             entry.after = found.start
         if missed:
             logger.warning("過ぎた予定 %d 件を実行しない: schedule=%d", missed, schedule_id)
+
+    async def _miss_windows(self, entry: _Entry, now: datetime) -> int:
+        """実行しないまま区間ごと過ぎた window を missed として残す。何も送らない（OQ-19）。"""
+        missed = 0
+        while (found := self._next(entry)).end is not None and found.end <= now:
+            if now - found.start <= timedelta(days=MISSED_WINDOW_DAYS):
+                await self._miss(entry.record, found.start)
+                missed += 1
+            entry.after = found.start
+        return missed
 
     async def _miss(self, record: ScheduleRecord, planned_at: datetime) -> None:
         await self._store.add_run(
@@ -330,10 +348,10 @@ class ScheduleLoop:
         """
         await self._store.fail_unfinished_runs()
         oldest = now - timedelta(days=RETENTION_SCHEDULE_RUNS_DAYS)
-        last_planned = await self._repository.last_planned()
+        covered = await self._repository.last_covered()
         for record in await self._repository.schedules():
-            planned = last_planned.get(record.id, oldest)
-            self._entries[record.id] = _Entry(record, max(record.updated_at, planned, oldest))
+            after = max(record.updated_at, covered.get(record.id, oldest), oldest)
+            self._entries[record.id] = _Entry(record, after)
         for run in await self._repository.open_schedule_runs():
             assert run.ends_at is not None
             entry = self._entries.get(run.schedule_id)
@@ -348,21 +366,19 @@ class ScheduleLoop:
                 run.action,
                 next_grid(run.planned_at, now) - 1,
             )
-            entry.after = max(entry.after, run.ends_at)
         for schedule_id, entry in self._entries.items():
-            definition = entry.record.definition
-            if definition.trigger.end is None or not definition.enabled:
+            if entry.record.definition.trigger.end is None or not _enabled(entry):
                 continue
-            if schedule_id in self._windows:
+            if schedule_id in self._windows:  # 続きは最初の tick から
                 continue
-            found = current_window(definition.trigger, now, self._zone)
-            if found is None:
-                entry.after = max(entry.after, now - timedelta(microseconds=1))
-            elif found.start == now:
-                entry.after = now - timedelta(microseconds=1)
-            else:
-                await self._resume(schedule_id, found, now)  # 終えた行があれば何もしない
-                entry.after = max(entry.after, now)
+            missed = await self._miss_windows(entry, now)
+            if missed:
+                logger.warning("停止中に過ぎた区間 %d 件を記録: schedule=%d", missed, schedule_id)
+            # 区間の途中で作った・有効にしたものは、次の開始まで待つ（OQ-19）
+            found = self._next(entry)
+            if found.start < now:
+                await self._resume(schedule_id, found, now)
+                entry.after = found.start
 
     def _on_request_finished(self, record: RequestRecord) -> None:
         detail = None if record.status == "done" else record.detail or record.reason
@@ -391,8 +407,7 @@ class ScheduleLoop:
 
     async def settle(self) -> None:
         """始めた書き込みが終わるまで待つ。"""
-        while self._saves:
-            await asyncio.gather(*self._saves, return_exceptions=True)
+        await wait_all(self._saves)
 
     def start(self) -> None:
         self._ticker.start()

@@ -26,6 +26,10 @@ STATE_MODE: Final = "normal"
 # --- 既定の設定（詳細設計 第10章） ---
 DEFAULT_MQTT_URL: Final = "mqtt://localhost:1883"
 DEFAULT_STATE_DIR: Final = "./var/state"
+DEFAULT_DATA_DIR: Final = "./var/data"
+"""レポートの HTML を置くディレクトリ。"""
+DEFAULT_SMTP_PORT: Final = 587
+"""メールの送信（STARTTLS）の既定のポート。"""
 DEFAULT_HTTP_HOST: Final = "127.0.0.1"
 DEFAULT_HTTP_PORT: Final = 8000
 
@@ -92,6 +96,8 @@ RETENTION_CLOCK_SKEW_DAYS: Final = 365
 RETENTION_REQUESTS_DAYS: Final = 365
 RETENTION_HOLDS_DAYS: Final = 365
 RETENTION_SCHEDULE_RUNS_DAYS: Final = 365
+RETENTION_NOTIFICATIONS_DAYS: Final = 365
+RETENTION_REPORTS_DAYS: Final = 2 * 365
 AGGREGATE_1M_AT_SECOND: Final = 5
 AGGREGATE_1H_AT_MINUTE: Final = 5
 RETENTION_AT_HOUR: Final = 3
@@ -105,6 +111,8 @@ AUTO_RAW_MAX_H: Final = 6
 AUTO_1M_MAX_H: Final = 48
 """resolution=auto：この時間以下の期間は 1m、それより長ければ 1h。"""
 PAGE_LIMIT_MAX: Final = 100
+EXPORT_CHUNK_ROWS: Final = 10_000
+"""CSV の書き出しで一度に読む行数。"""
 API_PREFIX: Final = "/api/v1"
 API_TOKEN_PREFIX: Final = "app04_"
 API_TOKEN_BYTES: Final = 32
@@ -130,9 +138,33 @@ SCHEDULE_LEASE_S: Final = 60
 PULSE_DURATION_MAX_S: Final = 600
 PULSE_GRACE_S: Final = 60
 """pulse を予定時刻からこの秒数以内に拾えば実行し、過ぎていたら skipped（missed）にする。"""
+MISSED_WINDOW_DAYS: Final = 7
+"""丸ごと過ぎた window を skipped（missed）として残す日数（OQ-19）。"""
 SCHEDULE_NAME_MAX: Final = 64
-SCHEDULE_SKIP_IF_MAX: Final = 1
-"""skip_if の条件の数。2つ以上の組み合わせ方（AND・OR）が決まるまで1つだけ受け付ける（OQ-16）。"""
+SCHEDULE_SKIP_IF_MAX: Final = 4
+"""skip_if の条件の数。どれか1つが当てはまれば見送る（OQ-16）。"""
+
+# --- レポート（第9章「レポート」、D5） ---
+REPORT_AT_HOUR: Final = 6
+REPORT_CATCH_UP_DAYS: Final = 7
+"""作り損ねたレポートを、起動時に何日前の分まで作り直すか。"""
+REPORTS_DIR_NAME: Final = "reports"
+"""APP04_DATA_DIR の下の、レポートを置くディレクトリ。"""
+
+# --- 通知（第9章「通知」） ---
+NOTIFY_SUPPRESS_MIN: Final = 30
+"""同じ dedupe_key の通知を抑制する時間（分）。"""
+NOTIFY_OFFLINE_AFTER_S: Final = 5 * 60
+NOTIFY_RETRY_S: Final[tuple[int, ...]] = (10, 60, 300)
+"""送信に失敗したあと、次に送るまでの秒数。尽きたら failed にする。"""
+NOTIFY_CHECK_INTERVAL_S: Final = 5
+"""機器の状態（offline の継続・復旧）を見る間隔。stale の判定と同じ。"""
+NOTIFY_TIMEOUT_S: Final = 10.0
+"""送信1回の上限（OQ-23）。"""
+DISCORD_CONTENT_MAX: Final = 2000
+"""Discord の本文の上限（Webhook の仕様）。超える分は切る。"""
+NOTIFICATIONS_SHOWN: Final = 10
+"""/events に出す直近の通知の件数。"""
 
 # --- 認証（第8章「認証と権限」） ---
 SESSION_SECRET_MIN_BYTES: Final = 32

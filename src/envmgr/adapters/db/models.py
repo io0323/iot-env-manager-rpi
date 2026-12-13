@@ -307,3 +307,50 @@ class User(Base):
     password_hash: Mapped[str]
     """Argon2id。平文は持たない。"""
     created_at: Mapped[int]
+
+
+class Notification(Base):
+    """通知1件（送り先ごとに1行、第9章「通知」）。"""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint("channel IN ('discord', 'email', 'none')", name="ck_notifications_channel"),
+        CheckConstraint(
+            "kind IN ('alert', 'recovery', 'report', 'test')", name="ck_notifications_kind"
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'sent', 'failed', 'off')", name="ck_notifications_status"
+        ),
+        Index("ix_notifications_created_at", "created_at", "id"),
+        Index("ix_notifications_dedupe_key", "dedupe_key", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str]
+    """none は、送り先が1つも設定されていないとき。"""
+    dedupe_key: Mapped[str]
+    kind: Mapped[str]
+    title: Mapped[str]
+    body: Mapped[str]
+    created_at: Mapped[int]
+    sent_at: Mapped[int | None]
+    attempts: Mapped[int]
+    status: Mapped[str]
+
+
+class Report(Base):
+    """作ったレポート（第9章「レポート」）。同じ期間は1行で、作り直すと置き換える。"""
+
+    __tablename__ = "reports"
+    __table_args__ = (
+        UniqueConstraint("kind", "period_start", name="uq_reports_period"),
+        CheckConstraint("kind IN ('daily', 'weekly')", name="ck_reports_kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    period_start: Mapped[int]
+    period_end: Mapped[int]
+    path: Mapped[str]
+    """APP04_DATA_DIR からの相対パス。"""
+    created_at: Mapped[int]

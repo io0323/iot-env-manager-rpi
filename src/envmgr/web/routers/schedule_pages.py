@@ -13,7 +13,12 @@ from fastapi.responses import HTMLResponse, Response
 from iotspec.constants import LEASE_MIN_S
 from pydantic import BaseModel, ValidationError
 
-from envmgr.constants import PAGE_LIMIT_MAX, PULSE_DURATION_MAX_S, SCHEDULE_NAME_MAX
+from envmgr.constants import (
+    PAGE_LIMIT_MAX,
+    PULSE_DURATION_MAX_S,
+    SCHEDULE_NAME_MAX,
+    SCHEDULE_SKIP_IF_MAX,
+)
 from envmgr.domain.access import allows
 from envmgr.domain.schedules import Definition
 from envmgr.lifecycle import Container
@@ -58,9 +63,10 @@ class ScheduleForm(BaseModel):
     output: str = ""
     percent: str = ""
     seconds: str = ""
-    skip_series: str = ""
-    skip_op: str = ""
-    skip_value: str = ""
+    skip_series: list[str] = []
+    skip_op: list[str] = []
+    skip_value: list[str] = []
+    """見送りの条件。同じ位置の3つで1つの条件。計測値が空の行は使わない。"""
 
 
 _LABELS: Final = {
@@ -102,11 +108,14 @@ def _definition(form: ScheduleForm) -> Definition:
         if not form.seconds.isascii() or not form.seconds.isdigit():
             raise FormError("入力に誤りがあります：動かす秒数")
         action["duration_s"] = int(form.seconds)
+    if not len(form.skip_series) == len(form.skip_op) == len(form.skip_value):
+        raise FormError("入力に誤りがあります：見送りの条件")
     skip_if = []
-    if form.skip_series:
-        device, _, channel = form.skip_series.partition("/")
-        value = _number(form.skip_value, "見送りの条件")
-        skip_if = [{"device": device, "channel": channel, "op": form.skip_op, "value": value}]
+    for series, op, text in zip(form.skip_series, form.skip_op, form.skip_value, strict=True):
+        if series:
+            device, _, channel = series.partition("/")
+            value = _number(text, "見送りの条件")
+            skip_if.append({"device": device, "channel": channel, "op": op, "value": value})
     body = {
         "name": form.name.strip(),
         "enabled": form.enabled != "",
@@ -159,6 +168,7 @@ def _form_context() -> dict[str, Any]:
         "name_max": SCHEDULE_NAME_MAX,
         "seconds_min": LEASE_MIN_S,
         "seconds_max": PULSE_DURATION_MAX_S,
+        "skip_if_max": SCHEDULE_SKIP_IF_MAX,
     }
 
 

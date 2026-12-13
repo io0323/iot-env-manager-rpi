@@ -1,0 +1,23 @@
+{% extends "layout.html" %}
+{% block title %}レポート{% endblock %}
+{% block main %}
+<h1>レポート</h1>
+<p class="sub">毎朝{{ at_hour }}時に前日分、月曜の{{ at_hour }}時に前週分を作ります。ブラウザの印刷で PDF にできます。</p>
+{% if reports %}
+<div class="scroll">
+  <table>
+    <thead><tr><th>レポート</th><th>作った時刻</th></tr></thead>
+    <tbody>
+      {% for r, first in reports %}
+      <tr><td><a href="/reports/{{ r.id }}">{{ texts.report_title(r.kind, first) }}</a></td><td class="time">{{ local(r.created_at) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p>まだレポートはありません。</p>
+{% endif %}
+{% if next_cursor %}
+<p><a href="/reports?cursor={{ next_cursor }}">さらに古いレポート</a></p>
+{% endif %}
+{% endblock %}

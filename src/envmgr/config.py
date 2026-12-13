@@ -8,18 +8,21 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from iotspec.profile import PROFILE_DIR
 from iotspec.sim.mqtt import BrokerAddress
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from envmgr.constants import (
     CREDENTIALS_DIRECTORY_ENV,
+    DEFAULT_DATA_DIR,
     DEFAULT_DB_PATH,
     DEFAULT_MQTT_URL,
+    DEFAULT_SMTP_PORT,
     DEFAULT_STATE_DIR,
     DEFAULT_TIMEZONE,
     SESSION_SECRET_MIN_BYTES,
@@ -41,7 +44,7 @@ class ConfigError(ValueError):
 
 
 class StorageSettings(BaseSettings):
-    """DB だけを使うコマンド（db upgrade・token create・seed-history）の設定。秘密は要らない。"""
+    """DB だけを使うコマンド（db upgrade・token create・report など）の設定。秘密は要らない。"""
 
     model_config = SettingsConfigDict(
         env_prefix=SETTINGS_ENV_PREFIX, extra="ignore", frozen=True, validate_default=True
@@ -51,6 +54,31 @@ class StorageSettings(BaseSettings):
     """SQLite のファイル。"""
     timezone: str = DEFAULT_TIMEZONE
     """表示と日付の区切り、定期処理の時刻。"""
+    data_dir: Path = Path(DEFAULT_DATA_DIR)
+    """レポートの置き場所（この下の reports/YYYY/）。"""
+    thresholds_file: Path | None = None
+    """表示用しきい値の YAML。中身は起動するときに読む（adapters/thresholds.py）。"""
+    profiles_dir: Path = PROFILE_DIR
+    """機器のプロファイル（周期の既定値、app-01 の state）。既定は iotspec に同梱のもの。"""
+
+    @field_validator("profiles_dir")
+    @classmethod
+    def _check_profiles_dir(cls, value: Path) -> Path:
+        if not value.is_dir():
+            raise ValueError(f"ディレクトリがない: {value}")
+        return value
+
+    @field_validator("data_dir")
+    @classmethod
+    def _check_data_dir(cls, value: Path) -> Path:
+        if value.exists() and not value.is_dir():
+            raise ValueError(f"ディレクトリではない: {value}")
+        return value
+
+    @field_validator("thresholds_file", mode="before")
+    @classmethod
+    def _unset_thresholds(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("db_path")
     @classmethod
@@ -86,8 +114,57 @@ class Settings(StorageSettings):
     """セッションの Cookie に Secure を付ける（HTTPS で配信するとき true にする）。"""
     state_dir: Path = Path(DEFAULT_STATE_DIR)
     """ロック、正常停止の印、OS の boot_id を置くディレクトリ。"""
-    profiles_dir: Path = PROFILE_DIR
-    """機器のプロファイル（周期の既定値、app-01 の state）。既定は iotspec に同梱のもの。"""
+
+    notify_discord_url: SecretStr | None = None
+    """Discord の Webhook の URL（秘密）。あれば Discord への通知を有効にする。"""
+    notify_smtp_host: str | None = None
+    """SMTP サーバー。あればメールの通知を有効にする（STARTTLS）。"""
+    notify_smtp_port: int = Field(default=DEFAULT_SMTP_PORT, ge=1, le=65535)
+    notify_smtp_user: str | None = None
+    notify_smtp_password: SecretStr | None = None
+    """SMTP のパスワード（秘密）。"""
+    notify_smtp_from: str | None = None
+    notify_smtp_to: str | None = None
+    """宛先。カンマ区切りで複数。"""
+
+    @field_validator(
+        "notify_discord_url",
+        "notify_smtp_host",
+        "notify_smtp_user",
+        "notify_smtp_password",
+        "notify_smtp_from",
+        "notify_smtp_to",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("notify_discord_url")
+    @classmethod
+    def _check_discord_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            url = urlsplit(value.get_secret_value())
+            if url.scheme != "https" or not url.hostname:
+                raise ValueError("https:// で始まる Webhook の URL にする")  # 値は出さない
+        return value
+
+    @model_validator(mode="after")
+    def _check_smtp(self) -> Self:
+        """メールの設定は、そろっているか、まったくないか。"""
+        prefix = f"{SETTINGS_ENV_PREFIX}NOTIFY_SMTP_"
+        values = {
+            "HOST": self.notify_smtp_host,
+            "FROM": self.notify_smtp_from,
+            "TO": self.notify_smtp_to,
+        }
+        missing = [prefix + name for name, value in values.items() if value is None]
+        others = (self.notify_smtp_user, self.notify_smtp_password)
+        if missing and (len(missing) < len(values) or any(v is not None for v in others)):
+            raise ValueError(f"メールの通知には {'・'.join(missing)} も要る")
+        if (self.notify_smtp_user is None) != (self.notify_smtp_password is None):
+            raise ValueError(f"{prefix}USER と {prefix}PASSWORD は両方を設定する")
+        return self
 
     @field_validator("mqtt_url")
     @classmethod
@@ -107,13 +184,6 @@ class Settings(StorageSettings):
     def _check_session_secret(cls, value: SecretStr) -> SecretStr:
         if len(value.get_secret_value().encode()) < SESSION_SECRET_MIN_BYTES:
             raise ValueError(f"{SESSION_SECRET_MIN_BYTES} バイト以上にする")
-        return value
-
-    @field_validator("profiles_dir")
-    @classmethod
-    def _check_profiles_dir(cls, value: Path) -> Path:
-        if not value.is_dir():
-            raise ValueError(f"ディレクトリがない: {value}")
         return value
 
     @field_validator("state_dir")
@@ -158,5 +228,6 @@ def _load[S: BaseSettings](cls: type[S], overrides: dict[str, Any]) -> S:
         messages = []
         for error in exc.errors():
             reason = "必須（未設定）" if error["type"] == "missing" else error["msg"]
-            messages.append(f"{_env_name(error['loc'])}: {reason}")
+            # 複数の項目にまたがる誤りは、項目の名前を理由の中に書いてある
+            messages.append(f"{_env_name(error['loc'])}: {reason}" if error["loc"] else reason)
         raise ConfigError(messages) from exc

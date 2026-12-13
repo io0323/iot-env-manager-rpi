@@ -1,0 +1,23 @@
+{% if issued %}
+<div class="notice good" role="status">
+  <p>発行しました。この画面を離れると二度と表示できないので、ここで控えてください。</p>
+  <p><code>{{ issued }}</code></p>
+</div>
+{% endif %}
+<div class="scroll">
+  <table>
+    <thead><tr><th>名前</th><th>役割</th><th>発行した時刻</th><th></th></tr></thead>
+    <tbody>
+      {% for t in tokens %}
+      <tr>
+        <td>{{ t.name }}</td>
+        <td>{{ t.role }}</td>
+        <td class="time">{{ local(t.created_at) }}</td>
+        <td><button type="button" class="quiet" hx-post="/partials/settings/tokens/{{ t.id }}/revoke" hx-target="#tokens" hx-confirm="トークン「{{ t.name }}」を失効させますか？使っているプログラムはすぐに使えなくなります。">失効</button></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4">トークンはありません</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

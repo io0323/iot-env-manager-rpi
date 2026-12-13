@@ -94,6 +94,7 @@ class Rig:
         self.tracker = RequestTracker(self.store, self.link, self.registry, self.clock)
         self.ingestor = Ingestor("home", self.registry, self.tracker)
         self.gateway = builder("gw-01", self.clock)
+        self._builders = {"gw-01": self.gateway}
         self.next: datetime | None = None
 
     async def run_for(self, seconds: float, step: float = 0.5) -> None:
@@ -111,7 +112,7 @@ class Rig:
         return record.request_id
 
     async def receive(self, device: str, kind: str, payload: dict[str, Any]) -> None:
-        b = self.gateway if device == "gw-01" else builder(device, self.clock)
+        b = self._builders.setdefault(device, builder(device, self.clock))
         where = topic("app-01" if kind == "request/ack" else device, kind)
         result = self.ingestor.handle(where, encode(build(b, kind, payload)), self.clock.now())
         assert result.accepted, result

@@ -27,7 +27,7 @@ IoT ポートフォリオの作品04（Python × Raspberry Pi、可視化・分�
 
 ## コマンド
 - `uv sync` / `git submodule update --init --recursive`（submodule の更新はいつも `--init --recursive`）
-- `uv run app04 serve` / `uv run app04 --contract-scenario` / `uv run app04 db upgrade` / `uv run app04 seed-history`
+- `uv run app04 serve` / `uv run app04 --contract-scenario` / `uv run app04 db upgrade` / `uv run app04 seed-history` / `uv run app04 report --kind daily --date YYYY-MM-DD`
 - `uv run ruff check .` / `uv run ruff format --check .` / `uv run mypy`（strict）
 - `uv run pytest`：単体・DB・API（既定）。`-m mqtt`：MQTT 結合（Mosquitto が要る）。`-m perf`・`-m e2e` は P6 から
 - `docker compose up -d mosquitto`：iot-common-spec の deploy/mosquitto の設定と ACL で起動。パスワードは `IOTSPEC_MQTT_PASSWORD`

@@ -5,20 +5,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
 from iotspec.clock import ensure_utc, format_ts
 from pydantic import AwareDatetime, BaseModel, Field
 
 from envmgr.constants import API_PREFIX, PAGE_LIMIT_MAX
+from envmgr.domain.reports import ReportKind
 from envmgr.domain.stats import Resolution, choose_resolution
+from envmgr.domain.thresholds import ExceedResolution
 from envmgr.lifecycle import Container
+from envmgr.services.analytics import analyze
 from envmgr.services.records import ClockSkewRecord
 from envmgr.web.auth import container_of, require_role
-from envmgr.web.cursor import decode_cursor, encode_cursor
+from envmgr.web.cursor import RowId, decode_cursor, encode_cursor
 from envmgr.web.problems import ProblemError
+from envmgr.web.reports import report_response
 
 __all__ = ["router"]
 
@@ -102,6 +110,28 @@ class ReadingsOut(BaseModel):
     points: list[RawPointOut] | list[BucketPointOut]
 
 
+class ExceededOut(BaseModel):
+    """表示用しきい値（APP04_THRESHOLDS_FILE）を超えていた時間。"""
+
+    high: float | None
+    low: float | None
+    high_min: int | None = Field(description="平均が high より大きかった分数")
+    low_min: int | None = Field(description="平均が low より小さかった分数")
+    resolution: ExceedResolution = Field(
+        description="数えるのに使った平均。1m は1分平均、1h は1時間平均（90日を超える期間）"
+    )
+
+
+class PreviousOut(BaseModel):
+    """同じ長さの直前の期間との比較（前日比・前週比）。"""
+
+    from_: str = Field(serialization_alias="from")
+    to: str
+    mean: float | None
+    diff: float | None = Field(description="平均の差（この期間 − 直前の期間）")
+    rate: float | None = Field(description="変化率（差 ÷ 直前の平均の大きさ）。0.1 は 10%")
+
+
 class StatsOut(BaseModel):
     device: str
     channel: str
@@ -114,6 +144,21 @@ class StatsOut(BaseModel):
     stddev: float | None = Field(description="母標準偏差")
     count: int = Field(description="fault を除いた件数")
     fault_count: int
+    exceeded: ExceededOut | None = Field(description="しきい値が設定されていなければ null")
+    previous: PreviousOut
+
+
+class ReportOut(BaseModel):
+    id: int
+    kind: ReportKind
+    period_start: str = Field(description="期間は [period_start, period_end)")
+    period_end: str
+    created_at: str
+
+
+class ReportsOut(BaseModel):
+    items: list[ReportOut]
+    next_cursor: str | None
 
 
 class EventOut(BaseModel):
@@ -282,23 +327,121 @@ async def readings(
 async def stats(
     container: ContainerDep, device: Name, channel: Name, period: Annotated[Period, Depends()]
 ) -> StatsOut:
-    """期間の統計（fault を除く）。粒度は /readings の auto と同じ規則。しきい値超過時間は P5。"""
-    start, end = period.start, period.end
-    used = choose_resolution(start, end, container.clock.now())
-    summary = await container.repository.summarize(device, channel, start, end, used)
+    """期間の統計（fault を除く）、しきい値超過時間、直前の期間との比較。
+
+    粒度は /readings の auto と同じ規則。しきい値超過時間は1分平均（90日を超える期間は1時間平均）で
+    数える。
+    """
+    found = await analyze(
+        container.repository,
+        container.thresholds,
+        device,
+        channel,
+        period.start,
+        period.end,
+        container.clock.now(),
+    )
+    summary, threshold, exceeded = found.summary, found.threshold, found.exceeded
     return StatsOut(
         device=device,
         channel=channel,
-        from_=format_ts(start),
-        to=format_ts(end),
-        resolution=used,
+        from_=format_ts(found.start),
+        to=format_ts(found.end),
+        resolution=found.resolution,
         mean=summary.mean,
         min=summary.min,
         max=summary.max,
         stddev=summary.stddev,
         count=summary.count,
         fault_count=summary.fault_count,
+        exceeded=None
+        if threshold is None or exceeded is None
+        else ExceededOut(
+            high=threshold.high,
+            low=threshold.low,
+            high_min=exceeded.high_min,
+            low_min=exceeded.low_min,
+            resolution=found.exceed_resolution,
+        ),
+        previous=PreviousOut(
+            from_=format_ts(found.previous_start),
+            to=format_ts(found.start),
+            mean=found.previous.mean,
+            diff=None if found.comparison is None else found.comparison.diff,
+            rate=None if found.comparison is None else found.comparison.rate,
+        ),
     )
+
+
+async def _in_threads(chunks: Iterator[str]) -> AsyncIterator[str]:
+    """同期の読み出しを別のスレッドで1つずつ進める。"""
+    while (chunk := await asyncio.to_thread(next, chunks, None)) is not None:
+        yield chunk
+
+
+@router.get(
+    "/readings/export",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/csv": {}}, "description": "CSV（UTF-8、BOM 付き）"}},
+)
+async def export_readings(
+    container: ContainerDep,
+    device: Name,
+    channel: Name,
+    period: Annotated[Period, Depends()],
+    resolution: Annotated[Literal["raw", "1m", "1h", "auto"], Query()] = "auto",
+) -> StreamingResponse:
+    """時系列の CSV。ts は日本時間（APP04_TIMEZONE）。粒度は /readings と同じ規則。
+
+    列は raw なら ts・device_id・channel・value・quality、集約なら ts（区間の始まり）・device_id・
+    channel・mean・min・max・count・fault_count。
+    """
+    start, end = period.start, period.end
+    used = (
+        choose_resolution(start, end, container.clock.now()) if resolution == "auto" else resolution
+    )
+    days = [f"{t.astimezone(container.settings.tzinfo):%Y%m%dT%H%M}" for t in (start, end)]
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", "_".join([device, channel, used, *days]))
+    return StreamingResponse(
+        _in_threads(container.analytics.csv(device, channel, start, end, used)),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/reports")
+async def reports(
+    container: ContainerDep,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+    limit: Annotated[int, Query(ge=1, le=PAGE_LIMIT_MAX)] = PAGE_LIMIT_MAX,
+) -> ReportsOut:
+    """作ったレポートの一覧（期間の終わりの新しい順）。本体は /reports/{id}。"""
+    found = await container.repository.reports(
+        before=None if cursor is None else decode_cursor(cursor, int), limit=limit + 1
+    )
+    page = found[:limit]
+    return ReportsOut(
+        items=[
+            ReportOut(
+                id=r.id,
+                kind=r.kind,
+                period_start=format_ts(r.period_start),
+                period_end=format_ts(r.period_end),
+                created_at=format_ts(r.created_at),
+            )
+            for r in page
+        ],
+        next_cursor=encode_cursor(page[-1].period_end, page[-1].id) if len(found) > limit else None,
+    )
+
+
+@router.get("/reports/{report_id}", response_class=HTMLResponse)
+async def report(container: ContainerDep, report_id: RowId) -> HTMLResponse:
+    """レポートの本体（HTML）。図は /static の plotly.min.js で描く。"""
+    return await report_response(container, report_id)
 
 
 @router.get("/events")

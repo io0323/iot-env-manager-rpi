@@ -21,6 +21,7 @@ from envmgr.domain.holds import EndReason, due_renewal, next_wake, until_error
 from envmgr.services.ports import OperationStore
 from envmgr.services.records import HoldRecord, RequestRecord
 from envmgr.services.requests import Command, NotAcceptingError, RequestTracker
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = ["HoldActiveError", "HoldManager", "HoldUntilError"]
@@ -48,7 +49,7 @@ class _Active:
 
 
 def _ignore(hold: HoldRecord) -> None:
-    """異常終了の通知の既定（P5 の Notifier が入るまで何もしない）。"""
+    """異常終了の通知の既定（何もしない）。"""
 
 
 class HoldManager:
@@ -68,7 +69,7 @@ class HoldManager:
         self._lease_s = lease_s
         self._interval = timedelta(seconds=interval_s)
         self._on_abnormal_end = on_abnormal_end
-        """更新が rejected・failed で終わったときに呼ぶ（通知は P5）。"""
+        """更新が rejected・failed で終わったときに呼ぶ（Notifier）。"""
         self._active: dict[int, _Active] = {}
         self._lock = asyncio.Lock()
         """開始・解除・更新を1つずつ行う（解除の release より後に更新を送らないため）。"""
@@ -208,7 +209,7 @@ class HoldManager:
         hold = replace(
             self._active.pop(hold_id).hold, status="ended", end_reason=reason, ended_at=at
         )
-        self._tracker.stop_resending(hold_id)
+        self._tracker.stop_resending(hold_id=hold_id)
         self._spawn(self._store.end_hold(hold_id, reason, at))
         logger.info("保持が終わった: id=%d reason=%s", hold_id, reason)
         if reason in ("rejected", "failed"):
@@ -228,8 +229,7 @@ class HoldManager:
 
     async def settle(self) -> None:
         """始めた書き込みが終わるまで待つ。"""
-        while self._saves:
-            await asyncio.gather(*self._saves, return_exceptions=True)
+        await wait_all(self._saves)
 
     async def restore(self, now: datetime) -> None:
         """前回の起動で続いていた保持を ended（restarted）にする。再開はしない（D1）。"""

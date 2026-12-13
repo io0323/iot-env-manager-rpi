@@ -23,7 +23,7 @@ import json
 import logging
 import math
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, Protocol
@@ -115,6 +115,10 @@ class LoggingRequestAckSink:
         )
 
 
+def _ignore(event: EventRecord) -> None:
+    """event の通知先の既定（何もしない）。"""
+
+
 class _NullSink:
     """保存しない（単体テスト用の既定）。"""
 
@@ -199,6 +203,7 @@ class Ingestor:
         ack_sink: RequestAckSink | None = None,
         *,
         records: RecordSink | None = None,
+        on_event: Callable[[EventRecord], None] = _ignore,
         own_device_id: str = DEVICE_ID,
     ) -> None:
         self.site = site
@@ -207,6 +212,8 @@ class Ingestor:
             ack_sink if ack_sink is not None else LoggingRequestAckSink()
         )
         self.records: RecordSink = records if records is not None else _NullSink()
+        self.on_event = on_event
+        """受け入れた event を渡す先（Notifier）。"""
         self.own_device_id = own_device_id
         self.counts: Counter[str] = Counter({name: 0 for name in INGEST_COUNTER_NAMES})
         self._dedup = SeqDedupWindow()
@@ -343,7 +350,9 @@ class Ingestor:
         elif kind == KIND_EVENT:
             self.registry.note_seen(envelope, received_at)
             self._apply_mode_change(envelope)
-            self.records.put([_event_record(result, envelope, received_at)])
+            event = _event_record(result, envelope, received_at)
+            self.records.put([event])
+            self.on_event(event)
         elif kind == KIND_REQUEST_ACK:
             self.ack_sink.on_request_ack(envelope, received_at)
         return result

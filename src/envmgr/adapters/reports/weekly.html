@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>前週比</h2>
+{% if report.channels %}
+<div class="scroll">
+<table>
+  <thead><tr><th>チャネル</th><th class="number">平均</th><th class="number">最小</th><th class="number">最大</th><th class="number">前週の平均</th><th>前週比</th></tr></thead>
+  <tbody>
+    {% for c in report.channels %}
+    {% set s = c.found.summary %}
+    <tr>
+      <td>{{ c.device_id }}/{{ c.channel }}（{{ c.unit }}）</td>
+      <td class="number">{{ texts.number(s.mean) }}</td>
+      <td class="number">{{ texts.number(s.min) }}</td>
+      <td class="number">{{ texts.number(s.max) }}</td>
+      <td class="number">{{ texts.number(c.found.previous.mean) }}</td>
+      <td>{{ texts.comparison_text(c.found.comparison, c.unit) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="sub">センサー故障の値は入れていません。</p>
+
+<h2>日別の推移</h2>
+<div class="scroll">
+<table>
+  <thead><tr><th>平均</th>{% for day in period.days %}<th class="number">{{ day.strftime("%m/%d") }}（{{ texts.weekday(day) }}）</th>{% endfor %}</tr></thead>
+  <tbody>
+    {% for c in report.channels %}
+    <tr>
+      <td>{{ c.device_id }}/{{ c.channel }}（{{ c.unit }}）</td>
+      {% for day in period.days %}
+      <td class="number">{{ texts.number(c.days[day].mean if day in c.days else none) }}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="sub lead">グラフの線は日ごとの平均、帯は最小から最大まで、破線はしきい値です。</p>
+{% for c in report.channels %}
+<figure>
+  <h3>{{ c.device_id }}/{{ c.channel }}（{{ c.unit }}）</h3>
+  {{ figures[loop.index0] }}
+</figure>
+{% endfor %}
+{% else %}
+<p>この期間の計測値はありません。</p>
+{% endif %}
+
+<h2>イベントの件数</h2>
+{% if report.events %}
+<table>
+  <thead><tr><th>機器</th><th>コード</th><th>重大度</th><th class="number">件数</th></tr></thead>
+  <tbody>
+    {% for e in report.events %}
+    <tr><td>{{ e.device_id }}</td><td>{{ e.code }}</td><td>{{ e.severity }}</td><td class="number">{{ e.count }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="sub">UPSTREAM_LOST は、復旧（UPSTREAM_RESTORED）までを1回の接続断として数えます。</p>
+{% else %}
+<p>ありません。</p>
+{% endif %}
+{% endblock %}

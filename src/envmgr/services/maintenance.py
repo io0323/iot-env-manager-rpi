@@ -30,6 +30,7 @@ from envmgr.constants import (
     AGGREGATE_1H_AT_MINUTE,
     AGGREGATE_1M_AT_SECOND,
     DATA_DROPPED_INTERVAL_S,
+    REPORT_AT_HOUR,
     RETENTION_AT_HOUR,
     STALE_CHECK_INTERVAL_S,
 )
@@ -41,6 +42,7 @@ from envmgr.domain.stats import (
 )
 from envmgr.services.data_dropped import DataDropReporter, EventLink
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.reports import ReportService
 from envmgr.services.writer import DbWriter
 
 __all__ = ["Maintenance"]
@@ -82,11 +84,13 @@ class Maintenance:
         clock: Clock,
         timezone: tzinfo,
         link: EventLink,
+        reports: ReportService | None = None,
     ) -> None:
         self._writer = writer
         self._registry = registry
         self._clock = clock
         self._drops = DataDropReporter(writer, link)
+        self._reports = reports
         self.scheduler = AsyncIOScheduler(timezone=timezone, job_defaults=_JOB_OPTIONS)
         for name, trigger, body in (
             ("stale", IntervalTrigger(seconds=STALE_CHECK_INTERVAL_S), self.check_stale),
@@ -109,6 +113,11 @@ class Maintenance:
                 "retention",
                 CronTrigger(hour=RETENTION_AT_HOUR, minute=0, second=0, timezone=timezone),
                 self.expire,
+            ),
+            (
+                "reports",
+                CronTrigger(hour=REPORT_AT_HOUR, minute=0, second=0, timezone=timezone),
+                self.create_reports,
             ),
         ):
             self.scheduler.add_job(self._fire, trigger, args=[body], id=name, name=name)
@@ -170,8 +179,15 @@ class Maintenance:
             await self._writer.submit(partial(_run_aggregate, aggregate, start, step_end))
             start = step_end
 
+    async def create_reports(self, now: datetime) -> None:
+        """毎朝：前日の日次と、月曜なら前週の週次。前に失敗したものもここで作り直す。"""
+        if self._reports is not None:
+            await self._reports.create_missing(now)
+
     async def expire(self, now: datetime) -> None:
         """保持期間を過ぎた行を消し、空いたページを返す。テーブルごとに別のトランザクション。"""
+        if self._reports is not None:
+            await self._reports.expire(now)  # ファイルを、場所の書いてある行より先に消す
         for table in expire_targets():
             deleted = await self._writer.submit(partial(_delete, table, now))
             logger.info("保持期間の削除: %s %d 行", table, deleted)

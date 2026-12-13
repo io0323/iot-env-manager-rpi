@@ -39,7 +39,9 @@ __all__ = [
     "STOPPING_TEXT",
     "ContainerDep",
     "OperatorPage",
+    "RangeName",
     "ViewerPage",
+    "chosen_period",
     "control_context",
     "dashboard_context",
     "form_error",
@@ -54,6 +56,7 @@ ContainerDep = Annotated[Container, Depends(container_of)]
 ViewerPage = Annotated[PageUser, Depends(require_page_role("viewer"))]
 OperatorPage = Annotated[PageUser, Depends(require_page_role("operator"))]
 DeviceId = Annotated[str, Path(max_length=64)]
+RangeName = Literal["1h", "24h", "7d", "30d", "custom"]
 ActuatorId = Annotated[str, Path(max_length=64)]
 
 STOP_POLLING: Final = 286
@@ -134,25 +137,32 @@ def _parse_local(value: str, container: Container) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=container.settings.tzinfo)
 
 
+def chosen_period(
+    container: Container, range_: RangeName, from_: str, to: str
+) -> tuple[datetime, datetime]:
+    """画面で選んだ期間 [始まり, 終わり)。"""
+    now = container.clock.now()
+    if range_ != "custom":
+        return now - RANGES[range_][1], now
+    try:
+        start, end = _parse_local(from_, container), _parse_local(to, container)
+    except ValueError as exc:
+        raise ProblemError(422, "期間の始まりと終わりを入れてください") from exc
+    if start >= end:
+        raise ProblemError(422, "期間の始まりは終わりより前にしてください")
+    return start, end
+
+
 @router.get("/charts/data")
 async def charts_data(
     container: ContainerDep,
     _: ViewerPage,
     series: Annotated[list[str], Query(min_length=1, max_length=MAX_SERIES)],
-    range_: Annotated[Literal["1h", "24h", "7d", "30d", "custom"], Query(alias="range")] = "24h",
+    range_: Annotated[RangeName, Query(alias="range")] = "24h",
     from_: Annotated[str, Query(alias="from", max_length=40)] = "",
     to: Annotated[str, Query(max_length=40)] = "",
 ) -> Response:
-    now = container.clock.now()
-    if range_ == "custom":
-        try:
-            start, end = _parse_local(from_, container), _parse_local(to, container)
-        except ValueError as exc:
-            raise ProblemError(422, "期間の始まりと終わりを入れてください") from exc
-        if start >= end:
-            raise ProblemError(422, "期間の始まりは終わりより前にしてください")
-    else:
-        start, end = now - RANGES[range_][1], now
+    start, end = chosen_period(container, range_, from_, to)
     known = {s.id: s for s in await available_series(container)}
     keys = [known[s] for s in dict.fromkeys(series) if s in known]
     return JSONResponse(await chart_data(container, keys, start, end))
@@ -268,6 +278,8 @@ def install_form_errors(app: FastAPI) -> None:
         "seconds": "単発の秒数",
         "duration": "保持時間",
         "until": "指定時刻",
+        "name": "名前",
+        "role": "役割",
     }
 
     @app.exception_handler(RequestValidationError)

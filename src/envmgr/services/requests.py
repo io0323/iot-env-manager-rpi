@@ -39,6 +39,7 @@ from envmgr.domain.requests import (
 from envmgr.services.ports import OperationStore
 from envmgr.services.records import RequestRecord
 from envmgr.services.registry import DeviceRegistry
+from envmgr.services.tasks import wait_all
 from envmgr.services.ticker import Ticker
 
 __all__ = [
@@ -208,13 +209,15 @@ class RequestTracker:
             self._ticker.wake()
         return record
 
-    def stop_resending(self, hold_id: int) -> None:
-        """終わった保持の set_actuator を再送しない。結果は期限まで待つ（OQ-13）。
+    def stop_resending(self, *, hold_id: int | None = None, schedule_id: int | None = None) -> None:
+        """終わった保持（OQ-13）・window（OQ-20）の set_actuator を再送しない。結果は期限まで待つ。
 
-        解除や新しい保持のあとに古い出力の再送が届くと、作品03がそれを新しい指令として実行しうる。
+        release や新しい操作のあとに古い出力の再送が届くと、作品03が新しい指令として実行しうる。
         """
+        ended = (hold_id, schedule_id)
         for entry in self._active.values():
-            if entry.record.hold_id == hold_id and entry.record.op == "set_actuator":
+            r = entry.record
+            if (r.hold_id, r.schedule_id) == ended and r.op == "set_actuator":
                 entry.resend = False
 
     def _refusal(self) -> FailureDetail | None:
@@ -342,8 +345,7 @@ class RequestTracker:
 
     async def settle(self) -> None:
         """始めた送信と書き込みが終わるまで待つ。"""
-        while pending := [*self._sends, *self._saves]:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await wait_all(self._sends, self._saves)
 
     async def restore(self, now: datetime) -> None:
         """前回の起動で終わらなかった要求を failed（restarted）にする。起動時に一度だけ呼ぶ。"""

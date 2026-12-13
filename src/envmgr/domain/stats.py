@@ -19,11 +19,13 @@ from envmgr.constants import (
 )
 
 __all__ = [
+    "Comparison",
     "Resolution",
     "Summary",
     "catch_up_hours_from",
     "catch_up_minutes_from",
     "choose_resolution",
+    "compare",
     "hour_window",
     "minute_window",
 ]
@@ -53,6 +55,24 @@ class Summary:
         if mean is None:
             return None
         return math.sqrt(max(0.0, self.sumsq / self.count - mean * mean))
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """直前の期間との差（前日比・前週比）。"""
+
+    diff: float
+    """平均の差（いまの期間 − 前の期間）。"""
+    rate: float | None
+    """変化率（差 ÷ 前の期間の平均の大きさ）。前の平均が0なら None。"""
+
+
+def compare(current: Summary, previous: Summary) -> Comparison | None:
+    """どちらかに値がなければ None。"""
+    if current.mean is None or previous.mean is None:
+        return None
+    diff = current.mean - previous.mean
+    return Comparison(diff, diff / abs(previous.mean) if previous.mean else None)
 
 
 def choose_resolution(start: datetime, end: datetime, now: datetime) -> Resolution:

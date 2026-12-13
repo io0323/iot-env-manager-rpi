@@ -25,10 +25,12 @@ from envmgr.adapters.system.process_lock import LockHeldError
 from envmgr.config import Settings, load_settings
 from envmgr.contract_scenario import STEPS, run_contract_scenario
 from envmgr.domain.boot import BootDecision
-from envmgr.lifecycle import build_container, package_version, state_payload_factory
+from envmgr.lifecycle import Container, build_container, package_version, state_payload_factory
+from envmgr.services.records import NotificationRecord
 from tests.helpers import (
     SESSION_SECRET,
     T0,
+    FakeSender,
     build,
     builder,
     encode,
@@ -36,6 +38,7 @@ from tests.helpers import (
     state_payload,
     topic,
     virtual_clock,
+    wait_until,
     wait_until_async,
 )
 from tests.records import at, make_request, pulse, window
@@ -55,6 +58,7 @@ def settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed_port: int, db_path: Path
 ) -> Settings:
     monkeypatch.setenv("APP04_DB_PATH", str(db_path))
+    monkeypatch.setenv("APP04_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("APP04_MQTT_PASSWORD", "x")
     monkeypatch.setenv("APP04_MQTT_URL", f"mqtt://127.0.0.1:{closed_port}")
     monkeypatch.setenv("APP04_STATE_DIR", str(tmp_path / "state"))
@@ -461,3 +465,75 @@ def test_contract_scenario_table() -> None:
     assert [s.at_s for s in STEPS] == [0, 1, 2, 3, 4]
     assert [s.at_s for s in STEPS if s.action is None] == [0]
     assert STEPS[0].checks == ("boot_after_online",)
+
+
+async def test_notifications_are_wired_and_survive_a_restart(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """event の受信から通知が出て、記録が残り、次の起動でも抑制と復旧が続く。"""
+    sender = FakeSender("discord")
+    monkeypatch.setattr("envmgr.lifecycle.make_senders", lambda settings: [sender])
+    clock = virtual_clock()
+    device = builder("mcu-cpp-01", clock)
+
+    def receive(container: Container, kind: str, payload: dict[str, Any]) -> None:
+        message = encode(build(device, kind, payload))
+        container.ingestor.handle(topic("mcu-cpp-01", kind), message, clock.now())
+
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    receive(container, "state", state_payload())
+    receive(container, "event", {"code": "SENSOR_FAULT", "severity": "warning"})
+    await wait_until(lambda: len(sender.sent) == 1)
+    container.writer.on_failure(3)
+    await wait_until(lambda: len(sender.sent) == 2)
+    await container.stop()
+
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    receive(container, "event", {"code": "SENSOR_FAULT", "severity": "warning"})
+    receive(container, "event", {"code": "SENSOR_RECOVERED", "severity": "info"})
+    rows: list[NotificationRecord] = []
+
+    async def all_sent() -> bool:  # 送ったあとで、結果を記録する
+        rows[:] = await container.repository.notifications(limit=10)
+        return [r.status for r in rows] == ["sent"] * 3
+
+    await wait_until_async(all_sent)
+    await container.stop()
+    assert [(r.kind, r.dedupe_key, r.status) for r in reversed(rows)] == [
+        ("alert", "event:mcu-cpp-01:SENSOR_FAULT", "sent"),
+        ("alert", "db:write", "sent"),
+        ("recovery", "event:mcu-cpp-01:SENSOR_FAULT", "sent"),
+    ]
+
+
+async def test_missed_reports_are_made_after_a_start(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2日止まっていたあとの起動で、集約をそろえてから日次レポートを作り、知らせる。"""
+    sender = FakeSender("discord")
+    monkeypatch.setattr("envmgr.lifecycle.make_senders", lambda settings: [sender])
+    clock = virtual_clock()
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    message = encode(
+        build(builder("mcu-cpp-01", clock), "telemetry", {"readings": [reading("temp_air", 21.5)]})
+    )
+    container.ingestor.handle(topic("mcu-cpp-01", "telemetry"), message, clock.now())
+    await container.stop()
+    assert _reports(container.settings) == []
+
+    clock.advance(2 * 24 * 3600)
+    container = build_container(settings, clock=clock, os_boot_id=lambda: "os-1")
+    await container.start()
+    await wait_until(lambda: len(sender.sent) == 3)
+    await container.stop()
+    made = ["daily-2026-12-12", "daily-2026-12-13", "weekly-2026-12-07"]
+    assert _reports(container.settings) == made
+    html = (settings.data_dir / "reports/2026/daily-2026-12-12.html").read_text()
+    assert "21.5" in html
+
+
+def _reports(settings: Settings) -> list[str]:
+    return sorted(p.stem for p in settings.data_dir.glob("reports/*/*.html"))

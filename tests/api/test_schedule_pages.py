@@ -85,6 +85,23 @@ async def test_create_edit_and_delete(operator: Browser, gateway: Gateway) -> No
         assert gone.status_code == 409 and "もうありません" in text_of(gone)
 
 
+async def test_several_conditions(operator: Browser, gateway: Gateway) -> None:
+    """見送りの条件は4つまで。空の行は使わない。"""
+    await gateway.online()
+    rows = {
+        "skip_series": ["mcu-cpp-01/soil", "", "mcu-cpp-01/temp_air", ""],
+        "skip_op": [">=", ">=", "<", ">="],
+        "skip_value": ["60", "", "5.5", ""],
+    }
+    assert moved(await operator.post(PATH, **{**PULSE, **rows}))
+    body = text_of(await operator.get("/schedules"))
+    assert "mcu-cpp-01 soil が 60 以上なら見送り" in body
+    assert "mcu-cpp-01 temp_air が 5.5 より小さいなら見送り" in body
+    edit = await operator.get("/schedules/1")
+    assert edit.text.count('name="skip_series"') == 4
+    assert 'step="any" value="60"' in edit.text and 'step="any" value="5.5"' in edit.text
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -100,6 +117,8 @@ async def test_create_edit_and_delete(operator: Browser, gateway: Gateway) -> No
         ({"mode": "cron"}, "入力に誤りがあります：種類"),
         ({**WET, "skip_value": ""}, "入力に誤りがあります：見送りの条件"),
         ({**WET, "skip_op": "=="}, "入力に誤りがあります：見送りの条件"),
+        ({**WET, "skip_op": [">=", "<"]}, "入力に誤りがあります：見送りの条件"),
+        ({k: [v] * 5 for k, v in WET.items()}, "入力に誤りがあります：見送りの条件"),
         ({"mode": "window", "start": "22:00", "end": "06:00"}, "開始は終了より前に"),
         ({"mode": "window", "start": "", "end": "06:00"}, "入力に誤りがあります：開始"),
     ],

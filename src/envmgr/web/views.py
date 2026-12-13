@@ -12,8 +12,8 @@ from fastapi import Request
 from fastapi.responses import Response
 from fastapi.templating import Jinja2Templates
 
+from envmgr import texts
 from envmgr.lifecycle import Container
-from envmgr.web import texts
 from envmgr.web.auth import container_of
 
 __all__ = ["STATIC_DIR", "local_time", "render"]
