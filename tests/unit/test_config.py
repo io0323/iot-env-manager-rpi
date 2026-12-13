@@ -111,3 +111,58 @@ def test_session_secret_is_required_and_counted_in_bytes(monkeypatch: pytest.Mon
     with pytest.raises(ConfigError) as info:
         load_settings()
     assert info.value.messages == ["APP04_SESSION_SECRET: 必須（未設定）"]
+
+
+def test_notification_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP04_MQTT_PASSWORD", "secret")
+    settings = load_settings()
+    assert settings.notify_discord_url is None and settings.notify_smtp_host is None
+    for name, value in {
+        "DISCORD_URL": "https://discord.example/api/webhooks/1/hidden",
+        "SMTP_HOST": "smtp.example",
+        "SMTP_USER": "io",
+        "SMTP_PASSWORD": "hidden",
+        "SMTP_FROM": "app04@example.com",
+        "SMTP_TO": "a@example.com, b@example.com",
+    }.items():
+        monkeypatch.setenv(f"APP04_NOTIFY_{name}", value)
+    settings = load_settings()
+    assert settings.notify_smtp_port == 587
+    assert "hidden" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"DISCORD_URL": "http://discord.example/hidden"}, "APP04_NOTIFY_DISCORD_URL"),
+        ({"DISCORD_URL": "hidden"}, "APP04_NOTIFY_DISCORD_URL"),
+        ({"SMTP_HOST": "smtp.example"}, "APP04_NOTIFY_SMTP_FROM・APP04_NOTIFY_SMTP_TO も要る"),
+        ({"SMTP_PASSWORD": "hidden"}, "APP04_NOTIFY_SMTP_HOST"),
+        (
+            {"SMTP_HOST": "s", "SMTP_FROM": "a@b", "SMTP_TO": "a@b", "SMTP_PASSWORD": "hidden"},
+            "APP04_NOTIFY_SMTP_USER",
+        ),
+        ({"SMTP_PORT": "0"}, "APP04_NOTIFY_SMTP_PORT"),
+    ],
+)
+def test_bad_notification_settings(
+    monkeypatch: pytest.MonkeyPatch, values: dict[str, str], message: str
+) -> None:
+    """設定が足りなければ起動しない。秘密の値は誤りの文に出さない。"""
+    monkeypatch.setenv("APP04_MQTT_PASSWORD", "secret")
+    for name, value in values.items():
+        monkeypatch.setenv(f"APP04_NOTIFY_{name}", value)
+    with pytest.raises(ConfigError) as caught:
+        load_settings()
+    assert message in str(caught.value)
+    assert "hidden" not in str(caught.value)
+
+
+def test_empty_optional_settings_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP04_MQTT_PASSWORD", "secret")
+    for name in ("APP04_NOTIFY_DISCORD_URL", "APP04_NOTIFY_SMTP_HOST", "APP04_THRESHOLDS_FILE"):
+        monkeypatch.setenv(name, "")
+    settings = load_settings()
+    assert settings.notify_discord_url is None
+    assert settings.notify_smtp_host is None
+    assert settings.thresholds_file is None

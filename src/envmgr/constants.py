@@ -26,6 +26,10 @@ STATE_MODE: Final = "normal"
 # --- 既定の設定（詳細設計 第10章） ---
 DEFAULT_MQTT_URL: Final = "mqtt://localhost:1883"
 DEFAULT_STATE_DIR: Final = "./var/state"
+DEFAULT_DATA_DIR: Final = "./var/data"
+"""レポートの HTML を置くディレクトリ。"""
+DEFAULT_SMTP_PORT: Final = 587
+"""メールの送信（STARTTLS）の既定のポート。"""
 DEFAULT_HTTP_HOST: Final = "127.0.0.1"
 DEFAULT_HTTP_PORT: Final = 8000
 
@@ -105,6 +109,8 @@ AUTO_RAW_MAX_H: Final = 6
 AUTO_1M_MAX_H: Final = 48
 """resolution=auto：この時間以下の期間は 1m、それより長ければ 1h。"""
 PAGE_LIMIT_MAX: Final = 100
+EXPORT_CHUNK_ROWS: Final = 10_000
+"""CSV の書き出しで一度に読む行数。"""
 API_PREFIX: Final = "/api/v1"
 API_TOKEN_PREFIX: Final = "app04_"
 API_TOKEN_BYTES: Final = 32
