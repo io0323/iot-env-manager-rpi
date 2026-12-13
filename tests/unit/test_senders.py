@@ -154,6 +154,12 @@ def smtp(inbox: Inbox, certificate: Path) -> Iterator[int]:
     controller.stop()
 
 
+@pytest.fixture(autouse=True)
+def fixed_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
+    """自分のホスト名を引かない。macOS の CI では遅く、SMTP サーバーの起動が間に合わない。"""
+    monkeypatch.setattr("socket.getfqdn", lambda name="": "localhost")
+
+
 class _Controller(Controller):
     """port=0 で空いているポートを使う。"""
 
