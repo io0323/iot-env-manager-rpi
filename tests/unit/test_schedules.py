@@ -451,6 +451,37 @@ async def test_disabling_or_deleting_stops_the_window(rig: ScheduleRig, how: str
     assert len(rig.sent()) == 3
 
 
+@pytest.mark.parametrize(
+    ("how", "sent_at", "ended_at"), [("expire", 170, 180), ("disable", 80, 84), ("delete", 80, 84)]
+)
+async def test_ended_window_is_not_resent(
+    rig: ScheduleRig, how: str, sent_at: float, ended_at: float
+) -> None:
+    """OQ-20：終わった window の応答待ちの送り直しは再送せず、結果だけを期限まで待つ。"""
+    rig.reply = None
+    record = await rig.loop.create(window())
+    rig.clock.advance(60)
+    await rig.tick()
+    rig.clock.advance(sent_at - 60)
+    await rig.tick()
+    renewal = rig.link.requests()[-1]["request_id"]
+    await rig.run_for(ended_at - sent_at)
+    if how == "disable":
+        await rig.loop.update(record.id, window(enabled=False))
+    elif how == "delete":
+        await rig.loop.delete(record.id)
+    sends = [p["request_id"] for p in rig.link.requests()]
+    await rig.run_for(sent_at + 19.5 - ended_at)
+    after = rig.link.requests()[len(sends) :]
+    assert {p["op"] for p in after} <= {"release"}
+    release = next(p["request_id"] for p in rig.link.requests() if p["op"] == "release")
+    assert rig.row(renewal).status == "pending"
+    await rig.run_for(20)
+    assert (rig.row(renewal).status, rig.row(renewal).detail) == ("failed", "no_response")
+    # release はいつもどおり再送する
+    assert [p["request_id"] for p in rig.link.requests()].count(release) == 4
+
+
 async def test_deleted_id_is_not_reused(rig: ScheduleRig) -> None:
     first = await rig.loop.create(pulse())
     await rig.loop.delete(first.id)

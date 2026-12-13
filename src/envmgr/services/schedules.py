@@ -270,6 +270,8 @@ class ScheduleLoop:
     ) -> None:
         await self._store.end_run(window.run_id, now)
         del self._windows[window.schedule_id]
+        # 応答待ちの送り直しが release のあとに届かないようにする（OQ-20）
+        self._tracker.stop_resending(schedule_id=window.schedule_id)
         if release:
             command = Command(window.action.target, "release", {"id": window.action.actuator})
             await self._send(ScheduleRef(window.schedule_id, planned_at), command, None)

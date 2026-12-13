@@ -285,3 +285,11 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 ### 契約（`make contract`）
 
 `--only` なしで app-01 の全10チェック。省略もない（request_schema と schedule_request_id はスケジュールの request を観測して合格する）。
+
+## P5（v0.5.0）
+
+### 単体（tests/unit）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_schedules.py::test_ended_window_is_not_resent | E・無効化・削除のあとに、その回の古い送り直しを再送しない。結果は期限まで待ち、release はいつもどおり再送する | 詳細 第7章、OQ-20 |

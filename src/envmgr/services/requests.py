@@ -208,13 +208,15 @@ class RequestTracker:
             self._ticker.wake()
         return record
 
-    def stop_resending(self, hold_id: int) -> None:
-        """終わった保持の set_actuator を再送しない。結果は期限まで待つ（OQ-13）。
+    def stop_resending(self, *, hold_id: int | None = None, schedule_id: int | None = None) -> None:
+        """終わった保持（OQ-13）・window（OQ-20）の set_actuator を再送しない。結果は期限まで待つ。
 
-        解除や新しい保持のあとに古い出力の再送が届くと、作品03がそれを新しい指令として実行しうる。
+        release や新しい操作のあとに古い出力の再送が届くと、作品03が新しい指令として実行しうる。
         """
+        ended = (hold_id, schedule_id)
         for entry in self._active.values():
-            if entry.record.hold_id == hold_id and entry.record.op == "set_actuator":
+            r = entry.record
+            if (r.hold_id, r.schedule_id) == ended and r.op == "set_actuator":
                 entry.resend = False
 
     def _refusal(self) -> FailureDetail | None:
