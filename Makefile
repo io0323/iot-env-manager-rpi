@@ -12,9 +12,6 @@ MQTT_HOST_PORT ?= 1883
 IOTSPEC_MQTT_PASSWORD ?= iotspec-dev
 IOTSPEC_MQTT_URL ?= mqtt://localhost:$(MQTT_HOST_PORT)
 CONTRACT_DURATION_S ?= 30
-# P3 までの契約テスト：共通の4チェック、no_clock_skew_event、要求の3チェック（詳細設計 第11章）
-CONTRACT_ONLY ?= schema seq_and_boot_id publish_rate boot_after_online no_clock_skew_event \
-	retransmission ack_tracking lease_renewal
 
 export MQTT_HOST_PORT IOTSPEC_MQTT_PASSWORD IOTSPEC_MQTT_URL
 
@@ -51,5 +48,4 @@ contract: mosquitto
 		$(UV) run iotspec-contract --role app-01 \
 		--target-cmd "$(UV) run app04 --contract-scenario" \
 		--duration-s $(CONTRACT_DURATION_S) \
-		$(addprefix --only ,$(CONTRACT_ONLY)) \
 		--junit contract-app-01.xml

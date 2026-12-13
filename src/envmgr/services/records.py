@@ -6,9 +6,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from iotspec.clock import format_ts
+
 from envmgr.domain.access import Role
 from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.requests import FailureDetail, Origin, Progress, RequestStatus
+from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 
 __all__ = [
     "ActuatorRecord",
@@ -22,6 +25,8 @@ __all__ = [
     "ReadingRecord",
     "Record",
     "RequestRecord",
+    "ScheduleRecord",
+    "ScheduleRunRecord",
     "UserRecord",
 ]
 
@@ -183,6 +188,8 @@ class RequestRecord:
             payload["args"] = self.args
         if self.lease_s is not None:
             payload["lease_s"] = self.lease_s
+        if self.schedule_id is not None and self.planned_at is not None:
+            payload["schedule"] = {"id": self.schedule_id, "planned_at": format_ts(self.planned_at)}
         return payload
 
 
@@ -201,6 +208,34 @@ class HoldRecord:
     status: HoldStatus = "active"
     end_reason: EndReason | None = None
     ended_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ScheduleRecord:
+    """スケジュール1件（schedules）。"""
+
+    id: int
+    definition: Definition
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ScheduleRunRecord:
+    """予定1回の実行（schedule_runs）。action はそのときの内容。"""
+
+    id: int
+    schedule_id: int
+    planned_at: datetime
+    action: Action
+    result: RunResult
+    request_id: str | None = None
+    detail: RunDetail | None = None
+    ends_at: datetime | None = None
+    ended_at: datetime | None = None
+    renewals: int = 0
+    """window の送り直し（k ≥ 1）の件数。"""
+    renewals_failed: int = 0
+    """そのうち failed・rejected の件数。"""
 
 
 @dataclass(frozen=True)

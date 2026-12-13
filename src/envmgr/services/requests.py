@@ -19,7 +19,7 @@ import aiomqtt
 from iotspec.clock import Clock
 from iotspec.constants import DEVICE_GW_01, KIND_REQUEST, SCHEMA_NAMES
 from iotspec.envelope import Envelope
-from iotspec.ids import new_boot_id, new_ulid
+from iotspec.ids import new_boot_id, new_ulid, schedule_request_id
 from iotspec.schema import validate
 
 from envmgr.adapters.mqtt.link import NotConnectedError
@@ -30,6 +30,7 @@ from envmgr.domain.requests import (
     Fail,
     FailureDetail,
     Origin,
+    Progress,
     RequestStatus,
     Send,
     Wait,
@@ -46,6 +47,7 @@ __all__ = [
     "RequestInvalidError",
     "RequestLink",
     "RequestTracker",
+    "ScheduleRef",
 ]
 
 logger = logging.getLogger(__name__)
@@ -86,10 +88,27 @@ class Command:
     lease_s: int | None = None
 
 
+@dataclass(frozen=True)
+class ScheduleRef:
+    """スケジュールの予定1回。planned_at は計算で決めた予定時刻（現在時刻から作らない）。"""
+
+    id: int
+    planned_at: datetime
+
+    @property
+    def request_id(self) -> str:
+        return schedule_request_id(self.id, self.planned_at)
+
+
 @dataclass
 class _Entry:
     record: RequestRecord
     sending: bool = False
+    resend: bool = True
+
+    @property
+    def progress(self) -> Progress:
+        return replace(self.record.progress, resend=self.resend)
 
 
 class RequestTracker:
@@ -109,7 +128,7 @@ class RequestTracker:
         self._ticker = Ticker("request-tracker", clock, self.tick)
 
     def add_listener(self, listener: Callable[[RequestRecord], None]) -> None:
-        """要求が終端になったら呼ぶ関数を足す（HoldManager）。"""
+        """要求が終端になったら呼ぶ関数を足す（HoldManager・ScheduleLoop）。"""
         self._listeners.append(listener)
 
     @property
@@ -120,15 +139,20 @@ class RequestTracker:
 
     def validate(self, command: Command) -> None:
         """request の Schema で検査する。適合しなければ RequestInvalidError。"""
-        self._check(self._record(command, "manual", "", None))
+        self._check(self._record(command, "manual", "", None, None))
 
     def _record(
-        self, command: Command, origin: Origin, created_by: str, hold_id: int | None
+        self,
+        command: Command,
+        origin: Origin,
+        created_by: str,
+        hold_id: int | None,
+        schedule: ScheduleRef | None,
     ) -> RequestRecord:
         return RequestRecord(
-            request_id=new_ulid(self._clock),
+            request_id=new_ulid(self._clock) if schedule is None else schedule.request_id,
             origin=origin,
-            kind="manual",
+            kind="manual" if schedule is None else "schedule",
             target=command.target,
             op=command.op,
             args=command.args,
@@ -136,6 +160,8 @@ class RequestTracker:
             created_at=self._clock.now(),
             created_by=created_by,
             hold_id=hold_id,
+            schedule_id=None if schedule is None else schedule.id,
+            planned_at=None if schedule is None else schedule.planned_at,
         )
 
     def _check(self, record: RequestRecord) -> None:
@@ -164,11 +190,12 @@ class RequestTracker:
         origin: Origin,
         created_by: str,
         hold_id: int | None = None,
+        schedule: ScheduleRef | None = None,
     ) -> RequestRecord:
         """登録する。送信は常駐タスクが行う。送れないと分かっていれば、送らずに failed にする。"""
         if not self._accepting:
             raise NotAcceptingError("停止中")
-        record = self._record(command, origin, created_by, hold_id)
+        record = self._record(command, origin, created_by, hold_id, schedule)
         self._check(record)
         refusal = self._refusal()
         if refusal is not None:
@@ -180,6 +207,15 @@ class RequestTracker:
             self._active[record.request_id] = _Entry(record)
             self._ticker.wake()
         return record
+
+    def stop_resending(self, hold_id: int) -> None:
+        """終わった保持の set_actuator を再送しない。結果は期限まで待つ（OQ-13）。
+
+        解除や新しい保持のあとに古い出力の再送が届くと、作品03がそれを新しい指令として実行しうる。
+        """
+        for entry in self._active.values():
+            if entry.record.hold_id == hold_id and entry.record.op == "set_actuator":
+                entry.resend = False
 
     def _refusal(self) -> FailureDetail | None:
         """送らずに失敗とする理由（第6章）。gw-01 が不明（state 未受信）なら送る。"""
@@ -201,7 +237,7 @@ class RequestTracker:
         """時刻 now にすべき送信と期限切れを処理し、次に見るべき時刻を返す。"""
         wakes: list[datetime] = []
         for entry in list(self._active.values()):
-            action = next_action(entry.record.progress, now)
+            action = next_action(entry.progress, now)
             if isinstance(action, Send):
                 if entry.sending:  # 前の送信が終わったら起こされる
                     continue
@@ -210,7 +246,7 @@ class RequestTracker:
                     self._finish(entry, self._failed(entry.record, refusal, now))
                     continue
                 self._launch(entry, now)
-                action = next_action(entry.record.progress, now)
+                action = next_action(entry.progress, now)
             if isinstance(action, Fail):
                 self._finish(entry, self._failed(entry.record, action.detail, now))
             elif isinstance(action, Wait):

@@ -9,7 +9,7 @@ request として送ります。アクチュエーターは直接動かしませ
 - 書類：[要件定義・基本設計](docs/design/01-requirements-basic-design.md)、[詳細設計](docs/design/02-detailed-design.md)、
   [テスト仕様](docs/test-spec.md)、[未決事項](docs/open-questions.md)
 - 技術：Python 3.12、uv、FastAPI、uvicorn（1ワーカー）、aiomqtt、pydantic-settings、
-  SQLAlchemy 2・Alembic・SQLite（WAL）、APScheduler、Jinja2・htmx・Plotly.js（同梱。CDN は使わない）、argon2-cffi
+  SQLAlchemy 2・Alembic・SQLite（WAL）、APScheduler、Jinja2・htmx・Plotly.js・Swagger UI（同梱。CDN は使わない）、argon2-cffi
 
 ## 動かし方
 
@@ -40,13 +40,22 @@ uv run app04 serve
 
 | パス | 内容 |
 |---|---|
-| `/` | 最新値、機器の状態、モード、直近のイベント、直近24時間の時刻ずれ（5秒ごとに更新） |
+| `/` | 最新値、機器の状態、モード、直近のイベント、直近24時間の時刻ずれ（5秒ごとに更新）。最新値のカードに直近24時間の小さなグラフ |
 | `/charts` | 時系列のグラフ。周期の3倍を超えて途切れた所は線を切り、故障の点は別の印にする |
 | `/control` | 出力ごとの「単発」「保持」「解除」、EMERGENCY 解除の承認（operator 以上） |
+| `/schedules` | スケジュールの一覧と次回の予定時刻、登録・編集（operator 以上）、実行履歴 |
 | `/events` | イベントの履歴。UPSTREAM_LOST から UPSTREAM_RESTORED までは1回の断にまとめる |
+| `/api/docs` | OpenAPI の画面（Swagger UI、同梱） |
 
 保持は作品04が動いている間だけ続きます。作品04が止まると、出力は最大60秒で機器の自律制御に戻ります。再起動しても再開しません。
 「実行を確認できませんでした」は結果を確かめられなかったという意味で、機器が動かなかったという意味ではありません。横の現在の出力で確かめてください。
+
+スケジュールには、決まった時刻に秒数だけ動かす「単発（pulse）」と、開始から終了まで保つ「区間（window）」があります（時刻は Asia/Tokyo）。
+
+- 予定の時刻に作品04が止まっていた単発は、60秒以内に起動すれば実行し、過ぎていたら実行せずに「見送り」を残します
+- 区間は20秒ごとに要求を送り直し、終わりに解除を送ります。途中で再起動しても続きから送ります
+- 見送りの条件は、実行する直前の最新値で判定します。値が古い・故障・不明のときは見送らずに送り、可否は作品03が決めます
+
 HTTPS で公開するときは `APP04_COOKIE_SECURE=true` にします。
 
 ### 参照 API（/api/v1）
@@ -78,12 +87,23 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/readings/lat
 | `GET /actuators` | 出力ごとの level・owner・時刻、保持中なら hold |
 | `POST /holds` | 保持を始める。本文 `{target, actuator, level, until}`（24時間以内） |
 | `GET /holds`、`GET /holds/{id}`、`DELETE /holds/{id}` | 保持の一覧（`status=active\|ended`）・1件・解除 |
+| `GET /schedules`、`POST /schedules` | スケジュールの一覧・登録 |
+| `GET /schedules/{id}`、`PUT /schedules/{id}`、`DELETE /schedules/{id}` | 1件・置き換え・削除。無効化・削除は、実行中の区間をその場で止める |
+| `GET /schedules/{id}/runs` | 実行履歴（新しい順）。区間は送り直しの件数と失敗数 |
 | `POST /system/approve-normal` | EMERGENCY 解除の承認。EMERGENCY でなければ 409 |
 
 ```sh
 TOKEN=$(uv run app04 token create --role operator --name 操作)
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' http://127.0.0.1:8000/api/v1/requests \
   -d '{"target":"mcu-cpp-01","op":"set_actuator","args":{"id":"fan_main","level":300},"lease_s":20}'
+```
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' http://127.0.0.1:8000/api/v1/schedules -d '{
+  "name": "朝の給水", "mode": "pulse",
+  "trigger": {"days": ["mon","tue","wed","thu","fri","sat","sun"], "at": "07:00"},
+  "action": {"target": "mcu-cpp-01", "actuator": "pump", "level": 1000, "duration_s": 20},
+  "skip_if": [{"device": "mcu-cpp-01", "channel": "soil", "op": ">=", "value": 60}]}'
 ```
 
 `from`・`to` はタイムゾーン付きの ISO 8601 で、`from` 以上 `to` 未満。応答の時刻は UTC。エラーは RFC 9457（`application/problem+json`）。
@@ -128,8 +148,8 @@ make test-mqtt                       # MQTT 結合（Mosquitto を起こして�
 make contract                        # 契約テスト iotspec-contract --role app-01
 ```
 
-`make contract` は `iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario"` を実行します。
-フェーズに応じて `--only` でチェックを絞ります（P3 までは共通の4チェック、`no_clock_skew_event`、`retransmission`・`ack_tracking`・`lease_renewal`）。
+`make contract` は `iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario"` を実行し、
+app-01 の全10チェックを確かめます。
 
 ## フェーズの進み具合
 
@@ -137,7 +157,7 @@ make contract                        # 契約テスト iotspec-contract --role a
 |---|---|---|---|
 | P1 | v0.1.0 | 骨組み、MQTT の接続と取り込み（保存なし）、起動時の BOOT、/health、契約（共通4チェック・no_clock_skew_event） | 完了 |
 | P2 | v0.2.0 | 保存とデータ品質（SQLite・集約・保持・stale・参照 API・過去データの生成） | 完了 |
-| P3 | v0.3.0 | 要求・保持・画面・認証 | PR 中 |
-| P4 | v0.4.0 | スケジュール | 未着手 |
+| P3 | v0.3.0 | 要求・保持・画面・認証 | 完了 |
+| P4 | v0.4.0 | スケジュール、契約の全チェック | PR 中 |
 | P5 | v0.5.0 | 分析・レポート・通知 | 未着手 |
 | P6 | v0.9.0 | 品質ゲートと書類 | 未着手 |

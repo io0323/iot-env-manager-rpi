@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from envmgr.constants import (
+    API_PREFIX,
     HOLD_MAX_HOURS,
     HOLD_PRESETS_MIN,
     PAGE_LIMIT_MAX,
@@ -130,6 +131,14 @@ async def control(request: Request, container: ContainerDep, user: ViewerPage) -
         presets=HOLD_PRESETS_MIN,
         max_hours=HOLD_MAX_HOURS,
         **await control_context(container, user),
+    )
+
+
+@router.get("/api/docs")
+async def api_docs(request: Request, user: ViewerPage) -> Response:
+    """OpenAPI の画面。Swagger UI を同梱のファイルから出す（既定の /docs は CDN を読む）。"""
+    return render(
+        request, "api_docs.html", user=user, page="api", openapi=f"{API_PREFIX}/openapi.json"
     )
 
 

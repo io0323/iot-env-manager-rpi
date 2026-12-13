@@ -1,4 +1,4 @@
-"""画面の文言（詳細設計 第6章「画面での結果の表示」）。
+"""画面の文言（詳細設計 第6章「画面での結果の表示」の表、OQ-15）。
 
 failed は「実行を確認できませんでした」と書き、「実行されなかった」とは書かない（共通仕様 #62）。
 """
@@ -8,16 +8,26 @@ from __future__ import annotations
 from typing import Final
 
 from envmgr.domain.requests import GATEWAY_TIMEOUT
-from envmgr.services.records import RequestRecord
+from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
+from envmgr.services.records import RequestRecord, ScheduleRunRecord
 
 __all__ = [
     "DEVICE_STATUS",
     "END_REASON",
+    "OPERATOR",
+    "ORIGIN",
     "REQUEST_STATUS",
+    "RUN_RESULT",
+    "SCHEDULE_MODE",
+    "WEEKDAYS",
+    "describe_action",
+    "describe_condition",
     "describe_operation",
+    "describe_trigger",
     "late_text",
     "reason_text",
     "result_text",
+    "run_text",
 ]
 
 DEVICE_STATUS: Final = {"online": "online", "offline": "offline", "unknown": "状態不明"}
@@ -28,6 +38,7 @@ REQUEST_STATUS: Final = {
     "failed": "未確認",
     "rejected": "拒否",
 }
+ORIGIN: Final = {"manual": "", "hold": "保持", "schedule": "スケジュール", "approval": ""}
 END_REASON: Final = {
     "released": "解除",
     "expired": "保持時間の終わり",
@@ -58,14 +69,34 @@ _DETAIL: Final = {
     "restarted": "結果を待つ間に作品04が再起動しました",
 }
 
+# スケジュールの文言は設計の表にない。仮のもの（OQ-21）
+WEEKDAYS: Final = dict(zip(DAYS, "月火水木金土日", strict=True))
+SCHEDULE_MODE: Final = {"pulse": "単発", "window": "区間"}
+RUN_RESULT: Final = {
+    "sent": "応答待ち",
+    "done": "実行",
+    "failed": "未確認",
+    "rejected": "拒否",
+    "skipped": "見送り",
+    "resumed": "途中から再開",
+}
+_SKIPPED: Final = {
+    "skip_if": "見送りの条件に当てはまったため、送っていません",
+    "missed": "予定の時刻を60秒より長く過ぎていたため、送っていません",
+}
+OPERATOR: Final = {">=": "以上", "<=": "以下", ">": "より大きい", "<": "より小さい"}
+
+
+def _explain(detail_or_reason: str | None) -> str:
+    key = detail_or_reason or ""
+    return _DETAIL.get(key) or _REASON.get(key) or key or "理由なし"
+
 
 def reason_text(record: RequestRecord) -> str:
     """rejected・failed の理由。知らない reason はそのまま出す。"""
-    if record.detail is not None:
-        return _DETAIL[record.detail]
-    if record.origin == "approval" and record.reason == "unsafe":
+    if record.detail is None and record.origin == "approval" and record.reason == "unsafe":
         return "条件が回復していません"
-    return _REASON.get(record.reason or "", record.reason or "理由なし")
+    return _explain(record.detail or record.reason)
 
 
 def result_text(record: RequestRecord) -> str:
@@ -76,12 +107,15 @@ def result_text(record: RequestRecord) -> str:
     if record.status == "done":
         return "解除しました" if record.origin == "approval" else "実行しました"
     if record.status == "rejected":
-        return reason_text(record)
+        return f"受け付けられませんでした（{reason_text(record)}）"
     return f"実行を確認できませんでした（{reason_text(record)}）"
 
 
 def late_text(record: RequestRecord) -> str | None:
-    return None if record.late_status is None else f"後から {record.late_status} を受信"
+    """遅れて届いた結果。英語の status は出さない。"""
+    if record.late_status is None:
+        return None
+    return f"後から結果（{REQUEST_STATUS[record.late_status]}）を受信しました"
 
 
 def describe_operation(record: RequestRecord) -> str:
@@ -95,3 +129,35 @@ def describe_operation(record: RequestRecord) -> str:
     if record.op == "set_mode":
         return f"{record.target} のモードを {args.get('mode')}"
     return f"{record.target} {record.op}"
+
+
+# ---------------------------------------------------------------- スケジュール
+
+
+def describe_trigger(trigger: Trigger) -> str:
+    days = "".join(WEEKDAYS[d] for d in trigger.days)
+    label = "毎日" if len(trigger.days) == len(DAYS) else days
+    if trigger.end is None:
+        return f"{label} {trigger.start:%H:%M}"
+    return f"{label} {trigger.start:%H:%M}〜{trigger.end:%H:%M}"
+
+
+def describe_action(action: Action) -> str:
+    text = f"{action.target} {action.actuator} を {action.level / 10:g}%"
+    return text if action.duration_s is None else f"{text}（{action.duration_s}秒）"
+
+
+def describe_condition(condition: Condition) -> str:
+    c = condition
+    return f"{c.device} {c.channel} が {c.value:g} {OPERATOR[c.op]}なら見送り"
+
+
+def run_text(run: ScheduleRunRecord) -> str:
+    """実行1回の結果の説明。window は、区間の初めの要求の結果。"""
+    if run.result == "skipped":
+        return _SKIPPED.get(run.detail or "", run.detail or "")
+    if run.result == "rejected":
+        return f"受け付けられませんでした（{_explain(run.detail)}）"
+    if run.result == "failed":
+        return f"実行を確認できませんでした（{_explain(run.detail)}）"
+    return ""

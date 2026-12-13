@@ -23,13 +23,21 @@ from envmgr.services.records import HoldRecord, RequestRecord
 from envmgr.services.requests import Command, NotAcceptingError, RequestTracker
 from envmgr.services.ticker import Ticker
 
-__all__ = ["HoldManager", "HoldUntilError"]
+__all__ = ["HoldActiveError", "HoldManager", "HoldUntilError"]
 
 logger = logging.getLogger(__name__)
 
 
 class HoldUntilError(ValueError):
     """保持の終わりの時刻が正しくない。"""
+
+
+class HoldActiveError(RuntimeError):
+    """保持中の出力への手動の操作（OQ-14）。先に保持を解除する。"""
+
+    def __init__(self, hold: HoldRecord) -> None:
+        super().__init__(f"保持中（hold {hold.id}）")
+        self.hold = hold
 
 
 @dataclass
@@ -143,6 +151,21 @@ class HoldManager:
                 hold_id=hold_id,
             )
 
+    async def submit_manual(self, command: Command, created_by: str) -> RequestRecord:
+        """手動の要求を登録する。保持中の出力への set_actuator・release は断る（OQ-14）。
+
+        保持の開始と同時に来ても見落とさないよう、開始・解除と同じロックの中で確かめる。
+        """
+        async with self._lock:
+            if not self._tracker.accepting:
+                raise NotAcceptingError("停止中")
+            if command.op in ("set_actuator", "release"):
+                self._tracker.validate(command)
+                hold = self.active_for(command.target, str((command.args or {}).get("id")))
+                if hold is not None:
+                    raise HoldActiveError(hold)
+            return await self._tracker.submit(command, origin="manual", created_by=created_by)
+
     async def _send(self, hold: HoldRecord) -> RequestRecord:
         return await self._tracker.submit(
             self._set_command(hold.target, hold.actuator_id, hold.level, hold.lease_s),
@@ -185,6 +208,7 @@ class HoldManager:
         hold = replace(
             self._active.pop(hold_id).hold, status="ended", end_reason=reason, ended_at=at
         )
+        self._tracker.stop_resending(hold_id)
         self._spawn(self._store.end_hold(hold_id, reason, at))
         logger.info("保持が終わった: id=%d reason=%s", hold_id, reason)
         if reason in ("rejected", "failed"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -10,7 +11,7 @@ from envmgr.domain.series import Line, Point, build_line
 from envmgr.domain.stats import Resolution, choose_resolution
 from envmgr.lifecycle import Container
 
-__all__ = ["MAX_SERIES", "RANGES", "SeriesKey", "available_series", "chart_data"]
+__all__ = ["MAX_SERIES", "RANGES", "SeriesKey", "available_series", "chart_data", "sparklines"]
 
 MAX_SERIES: Final = 8
 """一度に重ねるチャネルの上限（見分けられる色の数）。"""
@@ -65,16 +66,33 @@ async def _line(
     return line
 
 
+def _local(container: Container) -> Callable[[datetime], str]:
+    """Plotly に渡す時刻（表示用のタイムゾーン）。"""
+    zone = container.settings.tzinfo
+    return lambda ts: ts.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+async def sparklines(container: Container) -> dict[str, Any]:
+    """最新値カードの小グラフ：直近24時間の1分集約（基本設計 第5章）。"""
+    end = container.clock.now()
+    start = end - RANGES["24h"][1]
+    local = _local(container)
+    series = {}
+    for key in await available_series(container):
+        line = await _line(container, key, start, end, "1m")
+        series[key.id] = {
+            "x": [local(ts) for ts, _ in line.points],
+            "y": [value for _, value in line.points],
+        }
+    return {"from": local(start), "to": local(end), "series": series}
+
+
 async def chart_data(
     container: Container, keys: list[SeriesKey], start: datetime, end: datetime
 ) -> dict[str, Any]:
     """粒度は /api/v1/readings の auto と同じ規則。時刻は表示用のタイムゾーンで返す。"""
     used = choose_resolution(start, end, container.clock.now())
-    zone = container.settings.tzinfo
-
-    def local(ts: datetime) -> str:
-        return ts.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-
+    local = _local(container)
     series = []
     for key in keys:
         line = await _line(container, key, start, end, used)

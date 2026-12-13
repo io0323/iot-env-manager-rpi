@@ -36,13 +36,18 @@ TABLES = {
     "api_tokens",
     "requests",
     "holds",
+    "schedules",
+    "schedule_runs",
+    "schedule_run_renewals",
     "users",
 }
 
 
 def tables(path: Path) -> set[str]:
+    """作品04 の表と alembic_version。SQLite が自分で作る表（sqlite_sequence）は除く。"""
     with sqlite3.connect(path) as conn:
-        return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return {name for name in names if not name.startswith("sqlite_")}
 
 
 def test_upgrade_creates_every_table(tmp_path: Path) -> None:

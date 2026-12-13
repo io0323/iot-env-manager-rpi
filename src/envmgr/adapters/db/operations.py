@@ -1,4 +1,7 @@
-"""要求・保持の書き込み（OperationStore の実装）。すべて DbWriter.submit を通す（第5章）。"""
+"""要求・保持・スケジュールの書き込み（OperationStore・ScheduleStore の実装）。
+
+すべて DbWriter.submit を通す（第5章）。
+"""
 
 from __future__ import annotations
 
@@ -6,15 +9,29 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
-from sqlalchemy import insert, update
+from sqlalchemy import delete, insert, update
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from envmgr.adapters.db.models import Hold, Request, User
+from envmgr.adapters.db.models import (
+    Hold,
+    Request,
+    Schedule,
+    ScheduleRun,
+    ScheduleRunRenewal,
+    User,
+)
 from envmgr.adapters.db.time import to_ms
 from envmgr.domain.access import Role
 from envmgr.domain.holds import EndReason
 from envmgr.domain.requests import GATEWAY_TIMEOUT, RequestStatus
-from envmgr.services.records import HoldRecord, RequestRecord
+from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
+from envmgr.services.records import (
+    HoldRecord,
+    RequestRecord,
+    ScheduleRecord,
+    ScheduleRunRecord,
+)
 from envmgr.services.writer import DbWriter
 
 __all__ = ["SqliteOperations", "insert_user"]
@@ -105,6 +122,59 @@ async def _end_active(at: datetime, conn: AsyncConnection) -> int:
     return result.rowcount
 
 
+def _definition_columns(d: Definition, at: datetime) -> dict[str, Any]:
+    return {
+        "name": d.name,
+        "enabled": d.enabled,
+        "mode": d.mode,
+        "trigger": d.trigger.to_json(),
+        "action": d.action.to_json(),
+        "skip_if": [c.to_json() for c in d.skip_if],
+        "updated_at": to_ms(at),
+    }
+
+
+async def _add_schedule(values: dict[str, Any], conn: AsyncConnection) -> int:
+    key = (await conn.execute(insert(Schedule).values(**values))).inserted_primary_key
+    assert key is not None
+    return int(key[0])
+
+
+async def _add_run(values: dict[str, Any], conn: AsyncConnection) -> int | None:
+    """一意制約（schedule_id, planned_at）で二重実行を防ぐ。重なれば None。"""
+    statement = (
+        sqlite.insert(ScheduleRun)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=["schedule_id", "planned_at"])
+        .returning(ScheduleRun.id)
+    )
+    return (await conn.execute(statement)).scalar_one_or_none()
+
+
+async def _add_renewal(values: dict[str, Any], conn: AsyncConnection) -> bool:
+    result = await conn.execute(
+        sqlite.insert(ScheduleRunRenewal).values(**values).on_conflict_do_nothing()
+    )
+    return result.rowcount == 1
+
+
+async def _execute(statement: Any, conn: AsyncConnection) -> None:
+    await conn.execute(statement)
+
+
+async def _fail_unfinished_runs(conn: AsyncConnection) -> None:
+    await conn.execute(
+        update(ScheduleRun)
+        .where(ScheduleRun.result == "sent")
+        .values(result="failed", detail="restarted")
+    )
+    await conn.execute(
+        update(ScheduleRunRenewal)
+        .where(ScheduleRunRenewal.result == "sent")
+        .values(result="failed")
+    )
+
+
 async def insert_user(
     conn: AsyncConnection, name: str, role: Role, password_hash: str, created_at: datetime
 ) -> None:
@@ -161,3 +231,87 @@ class SqliteOperations:
 
     async def end_active_holds(self, at: datetime) -> int:
         return await self._writer.submit(partial(_end_active, at))
+
+    # ------------------------------------------------------------ ScheduleStore
+
+    async def add_schedule(self, definition: Definition, at: datetime) -> ScheduleRecord:
+        values = _definition_columns(definition, at)
+        return ScheduleRecord(
+            await self._writer.submit(partial(_add_schedule, values)), definition, at
+        )
+
+    async def save_schedule(self, record: ScheduleRecord) -> None:
+        values = _definition_columns(record.definition, record.updated_at)
+        statement = update(Schedule).where(Schedule.id == record.id).values(**values)
+        await self._writer.submit(partial(_execute, statement))
+
+    async def delete_schedule(self, schedule_id: int) -> None:
+        statement = delete(Schedule).where(Schedule.id == schedule_id)
+        await self._writer.submit(partial(_execute, statement))
+
+    async def add_run(
+        self,
+        *,
+        schedule_id: int,
+        planned_at: datetime,
+        action: Action,
+        result: RunResult,
+        request_id: str | None = None,
+        detail: RunDetail | None = None,
+        ends_at: datetime | None = None,
+    ) -> ScheduleRunRecord | None:
+        values = {
+            "schedule_id": schedule_id,
+            "planned_at": to_ms(planned_at),
+            "action": action.to_json(),
+            "result": result,
+            "request_id": request_id,
+            "detail": detail,
+            "ends_at": to_ms(ends_at),
+        }
+        run_id = await self._writer.submit(partial(_add_run, values))
+        if run_id is None:
+            return None
+        return ScheduleRunRecord(
+            run_id, schedule_id, planned_at, action, result, request_id, detail, ends_at
+        )
+
+    async def _update_run(self, run_id: int, **values: Any) -> None:
+        statement = update(ScheduleRun).where(ScheduleRun.id == run_id).values(**values)
+        await self._writer.submit(partial(_execute, statement))
+
+    async def set_run_result(
+        self, run_id: int, result: RunResult, detail: RunDetail | None
+    ) -> None:
+        await self._update_run(run_id, result=result, detail=detail)
+
+    async def skip_run(self, run_id: int, detail: RunDetail, at: datetime) -> None:
+        await self._update_run(
+            run_id, result="skipped", detail=detail, request_id=None, ended_at=to_ms(at)
+        )
+
+    async def end_run(self, run_id: int, at: datetime) -> None:
+        await self._update_run(run_id, ended_at=to_ms(at))
+
+    async def add_renewal(self, run_id: int, planned_at: datetime, request_id: str) -> bool:
+        values = {
+            "run_id": run_id,
+            "planned_at": to_ms(planned_at),
+            "request_id": request_id,
+            "result": "sent",
+        }
+        return await self._writer.submit(partial(_add_renewal, values))
+
+    async def set_renewal_result(
+        self, run_id: int, planned_at: datetime, result: RunResult
+    ) -> None:
+        t = ScheduleRunRenewal
+        statement = (
+            update(t)
+            .where(t.run_id == run_id, t.planned_at == to_ms(planned_at))
+            .values(result=result)
+        )
+        await self._writer.submit(partial(_execute, statement))
+
+    async def fail_unfinished_runs(self) -> None:
+        await self._writer.submit(_fail_unfinished_runs)

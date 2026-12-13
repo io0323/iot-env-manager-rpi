@@ -1,0 +1,34 @@
+{% extends "layout.html" %}
+{% block title %}スケジュール{% endblock %}
+{% block main %}
+<h1>スケジュール</h1>
+<div id="list-result" aria-live="polite"></div>
+<div class="cards wide">
+  {% for row in rows %}
+  {% set r = row.record %}
+  {% set d = r.definition %}
+  <article class="card">
+    <h3><a href="/schedules/{{ r.id }}">{{ d.name }}</a> <small>{{ texts.SCHEDULE_MODE[d.mode] }}</small></h3>
+    <p>{{ texts.describe_trigger(d.trigger) }}</p>
+    <p>{{ texts.describe_action(d.action) }}</p>
+    {% for c in d.skip_if %}<p class="sub">{{ texts.describe_condition(c) }}</p>{% endfor %}
+    {% with enabled = d.enabled, next_at = row.next_at, running_until = row.running_until %}{% include "partials/schedule_next.html" %}{% endwith %}
+    <div class="buttons">
+      <a class="button" href="/schedules/{{ r.id }}">{{ "編集・履歴" if can_edit else "履歴" }}</a>
+      {% if can_edit %}
+      <button type="button" hx-post="/partials/schedules/{{ r.id }}/enabled" hx-vals='{"enabled": "{{ 'false' if d.enabled else 'true' }}"}' hx-target="#list-result"
+        {%- if row.running_until and d.enabled %} hx-confirm="実行中の区間をその場で止めます。無効にしますか？"{% endif %}>{{ "無効にする" if d.enabled else "有効にする" }}</button>
+      <button type="button" hx-post="/partials/schedules/{{ r.id }}/delete" hx-target="#list-result"
+        hx-confirm="「{{ d.name }}」を削除しますか？{% if row.running_until %}実行中の区間はその場で止まります。{% endif %}">削除</button>
+      {% endif %}
+    </div>
+  </article>
+  {% else %}
+  <p>スケジュールはまだありません</p>
+  {% endfor %}
+</div>
+{% if can_edit %}
+<h2>新しいスケジュール</h2>
+{% include "partials/schedule_form.html" %}
+{% endif %}
+{% endblock %}

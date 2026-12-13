@@ -29,6 +29,7 @@ from envmgr.services.ingestor import Ingestor
 from envmgr.services.maintenance import Maintenance
 from envmgr.services.registry import DeviceRegistry
 from envmgr.services.requests import RequestTracker
+from envmgr.services.schedules import ScheduleLoop
 from envmgr.services.writer import DbWriter
 from envmgr.web.app import create_app
 from tests.helpers import (
@@ -89,6 +90,7 @@ def container(
         maintenance=Maintenance(writer, registry, clock, settings.tzinfo, link),
         tracker=tracker,
         holds=HoldManager(operations, tracker, clock),
+        schedules=ScheduleLoop(operations, repository, tracker, registry, clock, settings.tzinfo),
         accounts=Accounts(repository, clock),
         started_at=clock.now(),
     )
@@ -101,6 +103,7 @@ async def anonymous(settings: Settings, container: Container) -> AsyncIterator[h
     transport = httpx.ASGITransport(app=create_app(settings, container), raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+    await container.schedules.settle()
     await container.holds.settle()
     await container.tracker.settle()
     await container.writer.stop()
@@ -153,12 +156,14 @@ class Gateway:
 
     async def advance(self, seconds: float = 0) -> None:
         self.clock.advance(seconds)
+        await self.container.schedules.tick(self.clock.now())
         await self.container.holds.tick(self.clock.now())
         await self.container.tracker.tick(self.clock.now())
         await self.settle()
 
     async def settle(self) -> None:
         await self.container.tracker.settle()
+        await self.container.schedules.settle()
         await self.container.holds.settle()
         await self.container.writer.submit(_nothing)
         while self.container.writer.pending:

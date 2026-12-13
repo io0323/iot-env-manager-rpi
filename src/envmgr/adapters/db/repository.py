@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Table, func, select, text, tuple_
+from sqlalchemy import Table, case, func, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -21,12 +21,16 @@ from envmgr.adapters.db.models import (
     LatestReading,
     ReadingRaw,
     Request,
+    Schedule,
+    ScheduleRun,
+    ScheduleRunRenewal,
     User,
 )
 from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.domain.access import Identity, as_role
 from envmgr.domain.holds import HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
+from envmgr.domain.schedules import Action, Condition, Definition, Trigger
 from envmgr.domain.stats import Resolution, Summary
 from envmgr.services.records import (
     ActuatorRecord,
@@ -39,6 +43,8 @@ from envmgr.services.records import (
     RawPoint,
     ReadingRecord,
     RequestRecord,
+    ScheduleRecord,
+    ScheduleRunRecord,
     UserRecord,
 )
 
@@ -301,6 +307,54 @@ class SqliteRepository:
             statement = statement.where(tuple_(t.started_at, t.id) < (to_ms(before[0]), before[1]))
         return [_hold(r) for r in await self._all(statement)]
 
+    async def schedules(self) -> list[ScheduleRecord]:
+        statement = select(Schedule.__table__).order_by(Schedule.id)
+        return [_schedule(r) for r in await self._all(statement)]
+
+    async def schedule(self, schedule_id: int) -> ScheduleRecord | None:
+        rows = await self._all(select(Schedule.__table__).where(Schedule.id == schedule_id))
+        return _schedule(rows[0]) if rows else None
+
+    async def schedule_runs(
+        self, schedule_id: int, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[ScheduleRunRecord]:
+        t, n = ScheduleRun, ScheduleRunRenewal
+        statement = (
+            select(t.__table__)
+            .where(t.schedule_id == schedule_id)
+            .order_by(t.planned_at.desc(), t.id.desc())
+            .limit(limit)
+        )
+        if before is not None:
+            statement = statement.where(tuple_(t.planned_at, t.id) < (to_ms(before[0]), before[1]))
+        rows = await self._all(statement)
+        failed = func.sum(case((n.result.in_(("failed", "rejected")), 1), else_=0))
+        counts = {
+            run_id: (count, failures)
+            for run_id, count, failures in await self._all(
+                select(n.run_id, func.count(), failed)
+                .where(n.run_id.in_([r.id for r in rows]))
+                .group_by(n.run_id)
+            )
+        }
+        return [_run(r, *counts.get(r.id, (0, 0))) for r in rows]
+
+    async def open_schedule_runs(self) -> list[ScheduleRunRecord]:
+        t = ScheduleRun
+        statement = (
+            select(t.__table__)
+            .where(t.ends_at.is_not(None), t.ended_at.is_(None))
+            .order_by(t.planned_at, t.id)
+        )
+        return [_run(r) for r in await self._all(statement)]
+
+    async def last_planned(self) -> dict[int, datetime]:
+        t = ScheduleRun
+        rows = await self._all(
+            select(t.schedule_id, func.max(t.planned_at)).group_by(t.schedule_id)
+        )
+        return {schedule_id: from_ms(planned_at) for schedule_id, planned_at in rows}
+
     async def token(self, token_hash: str) -> Identity | None:
         rows = await self._all(
             select(ApiToken.name, ApiToken.role).where(ApiToken.token_hash == token_hash)
@@ -354,4 +408,35 @@ def _hold(r: Any) -> HoldRecord:
         status=r.status,
         end_reason=r.end_reason,
         ended_at=from_ms(r.ended_at),
+    )
+
+
+def _schedule(r: Any) -> ScheduleRecord:
+    return ScheduleRecord(
+        id=r.id,
+        definition=Definition(
+            name=r.name,
+            enabled=r.enabled,
+            mode=r.mode,
+            trigger=Trigger.from_json(r.trigger),
+            action=Action.from_json(r.action),
+            skip_if=tuple(Condition(**c) for c in r.skip_if),
+        ),
+        updated_at=from_ms(r.updated_at),
+    )
+
+
+def _run(r: Any, renewals: int = 0, renewals_failed: int = 0) -> ScheduleRunRecord:
+    return ScheduleRunRecord(
+        id=r.id,
+        schedule_id=r.schedule_id,
+        planned_at=from_ms(r.planned_at),
+        action=Action.from_json(r.action),
+        result=r.result,
+        request_id=r.request_id,
+        detail=r.detail,
+        ends_at=from_ms(r.ends_at),
+        ended_at=from_ms(r.ended_at),
+        renewals=renewals,
+        renewals_failed=renewals_failed,
     )

@@ -1,5 +1,9 @@
 {% extends "layout.html" %}
 {% block title %}ダッシュボード{% endblock %}
+{% block head %}
+<script src="/static/vendor/plotly.min.js" defer></script>
+<script src="/static/dashboard.js" defer></script>
+{% endblock %}
 {% block main %}
 <h1>ダッシュボード</h1>
 <div id="dashboard" hx-get="/partials/dashboard" hx-trigger="every 5s">

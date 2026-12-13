@@ -18,7 +18,7 @@
         {% for r in requests %}
         <tr>
           <td class="time">{{ local(r.created_at) }}</td>
-          <td>{{ texts.describe_operation(r) }}{% if r.origin == "hold" %} <small>保持</small>{% endif %}</td>
+          <td>{{ texts.describe_operation(r) }}{% if texts.ORIGIN[r.origin] %} <small>{{ texts.ORIGIN[r.origin] }}</small>{% endif %}</td>
           <td><span class="mark {{ r.status }}">{{ texts.REQUEST_STATUS[r.status] }}</span></td>
           <td>{{ texts.result_text(r) }}{% if texts.late_text(r) %}<br><small>{{ texts.late_text(r) }}</small>{% endif %}</td>
         </tr>

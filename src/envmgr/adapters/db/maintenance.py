@@ -20,6 +20,8 @@ from envmgr.adapters.db.models import (
     Reading1m,
     ReadingRaw,
     Request,
+    ScheduleRun,
+    ScheduleRunRenewal,
 )
 from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.constants import (
@@ -32,6 +34,7 @@ from envmgr.constants import (
     RETENTION_HOLDS_DAYS,
     RETENTION_RAW_DAYS,
     RETENTION_REQUESTS_DAYS,
+    RETENTION_SCHEDULE_RUNS_DAYS,
 )
 
 __all__ = [
@@ -148,6 +151,8 @@ _ROW_RETENTION: Final[tuple[tuple[type[Base], str, int], ...]] = (
     (ClockSkewFinding, "detected_at", RETENTION_CLOCK_SKEW_DAYS),
     (Request, "created_at", RETENTION_REQUESTS_DAYS),
     (Hold, "started_at", RETENTION_HOLDS_DAYS),
+    (ScheduleRun, "planned_at", RETENTION_SCHEDULE_RUNS_DAYS),
+    (ScheduleRunRenewal, "planned_at", RETENTION_SCHEDULE_RUNS_DAYS),
 )
 
 

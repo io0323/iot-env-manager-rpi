@@ -32,7 +32,7 @@ IoT ポートフォリオの作品04（Python × Raspberry Pi、可視化・分�
 - `uv run pytest`：単体・DB・API（既定）。`-m mqtt`：MQTT 結合（Mosquitto が要る）。`-m perf`・`-m e2e` は P6 から
 - `docker compose up -d mosquitto`：iot-common-spec の deploy/mosquitto の設定と ACL で起動。パスワードは `IOTSPEC_MQTT_PASSWORD`
 - `make contract`：Mosquitto を起こし `iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario"` を実行
-  （フェーズに応じて `--only` を付ける。詳細設計 第11章）
+  （P4 から `--only` なしで全チェック。詳細設計 第11章）
 - テスト・要件の対応は `docs/test-spec.md`。テストを足したら表も直す
 
 ## 規約

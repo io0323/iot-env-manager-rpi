@@ -10,11 +10,12 @@ import itertools
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
-from iotspec.clock import parse_ts
+from iotspec.clock import format_ts, parse_ts
+from iotspec.ids import schedule_request_id
 from iotspec.schema import validate
 from iotspec.sim.mqtt import BrokerAddress, run_over_mqtt
 from iotspec.sim.scenario import load_scenario
@@ -22,6 +23,7 @@ from iotspec.sim.simulation import Simulation
 
 from envmgr.config import Settings
 from envmgr.constants import CONTRACT_LEASE_S
+from envmgr.domain.schedules import DAYS, Action, Definition, Trigger
 from envmgr.lifecycle import Container, build_container
 from envmgr.services.requests import Command
 from tests.helpers import wait_until, wait_until_async
@@ -142,3 +144,36 @@ async def test_hold_renews_with_new_request_ids(
     gaps = [(b - a).total_seconds() for a, b in itertools.pairwise(times)]
     assert gaps == pytest.approx([CONTRACT_LEASE_S / 3] * len(gaps), abs=0.5)
     assert last.payload["args"] == {"id": "pump"}
+
+
+async def test_schedule_pulse_is_done(
+    app: Container, observer: Observer, broker: BrokerAddress, site: str, tmp_path: Path
+) -> None:
+    """pulse の発火：request_id は (schedule_id, planned_at) から決まり、done が履歴に残る。"""
+    async with gateway(broker, site, tmp_path):
+        await gateway_ready(app)
+        trigger = Trigger(DAYS, time(0))
+        action = Action(CPP, "pump", 1000, 20)
+        record = await app.schedules.create(Definition("給水", True, "pulse", trigger, action))
+        now = app.clock.now()
+        planned_at = now.replace(microsecond=now.microsecond // 1000 * 1000)
+        fired = await asyncio.gather(*(app.schedules.fire(record.id, planned_at) for _ in range(2)))
+        assert sum(run is not None for run in fired) == 1
+
+        async def done() -> bool:
+            (run,) = await app.repository.schedule_runs(record.id, limit=10)
+            return run.result == "done"
+
+        await wait_until_async(done)
+    (sent,) = requests(observer)
+    assert validate(sent.message) == []
+    assert sent.payload == {
+        "request_id": schedule_request_id(record.id, planned_at),
+        "kind": "schedule",
+        "target": CPP,
+        "op": "set_actuator",
+        "args": {"id": "pump", "level": 1000},
+        "lease_s": 20,
+        "schedule": {"id": record.id, "planned_at": format_ts(planned_at)},
+    }
+    assert list(acks(observer, sent.payload["request_id"])) == ["accepted", "done"]

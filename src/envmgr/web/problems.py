@@ -31,7 +31,7 @@ _SLUGS: Final[Mapping[int, str]] = {
 
 
 class ProblemError(HTTPException):
-    """detail は人が読む理由、errors は項目ごとの誤り。"""
+    """detail は人が読む理由、errors は項目ごとの誤り。slug は状態コードの既定でない種類。"""
 
     def __init__(
         self,
@@ -40,9 +40,11 @@ class ProblemError(HTTPException):
         *,
         errors: list[dict[str, Any]] | None = None,
         headers: Mapping[str, str] | None = None,
+        slug: str | None = None,
     ) -> None:
         super().__init__(status, detail, headers)
         self.errors = errors
+        self.slug = slug
 
 
 def _response(
@@ -52,10 +54,11 @@ def _response(
     *,
     errors: list[dict[str, Any]] | None = None,
     headers: Mapping[str, str] | None = None,
+    slug: str | None = None,
 ) -> JSONResponse:
     title = HTTPStatus(status).phrase
     body: dict[str, Any] = {
-        "type": f"/problems/{_SLUGS.get(status, title.lower().replace(' ', '-'))}",
+        "type": f"/problems/{slug or _SLUGS.get(status, title.lower().replace(' ', '-'))}",
         "title": title,
         "status": status,
         "instance": request.url.path,
@@ -70,8 +73,10 @@ def _response(
 def install(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
     async def _http(request: Request, exc: HTTPException) -> JSONResponse:
-        errors = exc.errors if isinstance(exc, ProblemError) else None
-        return _response(request, exc.status_code, exc.detail, errors=errors, headers=exc.headers)
+        errors, slug = (exc.errors, exc.slug) if isinstance(exc, ProblemError) else (None, None)
+        return _response(
+            request, exc.status_code, exc.detail, errors=errors, headers=exc.headers, slug=slug
+        )
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

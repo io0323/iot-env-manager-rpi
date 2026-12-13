@@ -2,12 +2,13 @@
 {% block body %}
 <header class="site">
   <nav aria-label="画面">
-    {% for key, path, label in [("dashboard", "/", "ダッシュボード"), ("charts", "/charts", "グラフ"), ("control", "/control", "操作"), ("events", "/events", "イベント")] %}
+    {% for key, path, label in [("dashboard", "/", "ダッシュボード"), ("charts", "/charts", "グラフ"), ("control", "/control", "操作"), ("schedules", "/schedules", "スケジュール"), ("events", "/events", "イベント")] %}
     <a href="{{ path }}"{% if page == key %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
   <div class="account">
     <span>{{ user.identity.name }}（{{ user.identity.role }}）</span>
+    <a href="/api/docs"{% if page == "api" %} aria-current="page"{% endif %}>API</a>
     <button type="button" class="quiet" hx-post="/logout" hx-swap="none">ログアウト</button>
   </div>
 </header>

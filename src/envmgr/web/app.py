@@ -14,7 +14,15 @@ from envmgr.config import Settings
 from envmgr.lifecycle import Container
 from envmgr.web import problems
 from envmgr.web.auth import LoginRequiredError
-from envmgr.web.routers import api, health, operations, pages, partials
+from envmgr.web.routers import (
+    api,
+    health,
+    operations,
+    pages,
+    partials,
+    schedule_pages,
+    schedules,
+)
 from envmgr.web.session import SessionCodec
 from envmgr.web.views import STATIC_DIR
 
@@ -31,7 +39,7 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
             await container.stop()
 
     # 既定の /docs・/redoc は CDN の資材を読み、/openapi.json は認証がないので使わない。
-    # OpenAPI は /api/v1/openapi.json（参照権限）
+    # OpenAPI は /api/v1/openapi.json、画面は /api/docs（どちらも参照権限）
     app = FastAPI(
         title="app04",
         version=container.version,
@@ -47,8 +55,8 @@ def create_app(settings: Settings, container: Container) -> FastAPI:
     partials.install_form_errors(app)
     app.add_exception_handler(LoginRequiredError, _to_login)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-    for router in (health.router, api.router, operations.router, pages.router, partials.router):
-        app.include_router(router)
+    for module in (health, api, operations, schedules, pages, partials, schedule_pages):
+        app.include_router(module.router)
     return app
 
 

@@ -7,9 +7,10 @@
 {% endif %}
 <div class="buttons">
   {% for action, label in [("once", "単発"), ("hold", "保持"), ("release", "解除")] %}
+  {% set blocked = view.once_blocked if action == "once" else view.blocked %}
   <button type="button" hx-post="{{ view.path }}/{{ action }}" hx-target="#result-{{ view.key }}"
     {%- if action != "release" %} hx-include="#form-{{ view.key }}"{% endif %}
-    {%- if view.blocked %} disabled title="{{ view.blocked }}"{% endif %}>{{ label }}</button>
+    {%- if blocked %} disabled title="{{ blocked }}"{% endif %}>{{ label }}</button>
   {% endfor %}
 </div>
-{% if view.blocked %}<p class="sub">{{ view.blocked }}</p>{% endif %}
+{% if view.once_blocked %}<p class="sub">{{ view.once_blocked }}</p>{% endif %}

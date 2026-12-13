@@ -206,3 +206,48 @@ async def test_contract_lease() -> None:
     await rig.run_for(30)
     assert rig.times() == [0, 3, 6, 9, 12]
     assert {p["lease_s"] for p in rig.link.requests()} == {9}
+
+
+@pytest.mark.parametrize("reason", ["released", "superseded", "expired"])
+async def test_ended_hold_is_not_resent(rig: HoldRig, reason: str) -> None:
+    """OQ-13：保持が終わったら、応答待ちの更新は再送せず、結果だけを期限まで待つ。"""
+    rig.reply = None
+    hold = await rig.start(until=at(4), level=100)
+    await rig.run_for(2)
+    if reason == "released":
+        await rig.holds.release(hold.id, "user:io")
+    elif reason == "superseded":
+        await rig.start(level=900)
+    await rig.run_for(17.5)
+    assert rig.stored(hold) == ("ended", reason)
+    first = rig.sent[0][2]
+    sends = [p["request_id"] for p in rig.link.requests()]
+    assert sends.count(first) == 1
+    if reason != "expired":  # 解除の release や新しい保持の request は、いつもどおり再送する
+        assert sends.count(rig.sent[1][2]) == 4
+    assert rig.row(first).status == "pending"
+    await rig.run_for(0.5)
+    assert (rig.row(first).status, rig.row(first).detail) == ("failed", "no_response")
+
+
+async def test_result_after_the_hold_ended_is_still_recorded(rig: HoldRig) -> None:
+    rig.reply = None
+    hold = await rig.start(until=at(4))
+    await rig.run_for(6)
+    request_id = rig.sent[0][2]
+    await rig.ack(request_id, "accepted")
+    await rig.run_for(59.5)
+    assert rig.row(request_id).status == "accepted"  # 受理から60秒は変わらない
+    await rig.ack(request_id, "done")
+    assert rig.row(request_id).status == "done"
+    assert rig.stored(hold) == ("ended", "expired")
+
+
+async def test_other_holds_keep_resending(rig: HoldRig) -> None:
+    rig.reply = None
+    ended = await rig.start()
+    await rig.start(actuator="fan_main")
+    await rig.holds.release(ended.id, "user:io")
+    await rig.run_for(15)
+    fan = [p for p in rig.link.requests() if p["args"]["id"] == "fan_main"]
+    assert len(fan) == 4

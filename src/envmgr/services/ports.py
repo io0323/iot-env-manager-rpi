@@ -12,6 +12,7 @@ from envmgr.domain.access import Identity
 from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.outages import Outage
 from envmgr.domain.requests import RequestStatus
+from envmgr.domain.schedules import Action, Definition, RunDetail, RunResult
 from envmgr.domain.stats import Resolution, Summary
 from envmgr.services.records import (
     ActuatorRecord,
@@ -25,10 +26,12 @@ from envmgr.services.records import (
     ReadingRecord,
     Record,
     RequestRecord,
+    ScheduleRecord,
+    ScheduleRunRecord,
     UserRecord,
 )
 
-__all__ = ["BatchStore", "DbOp", "OperationStore", "RecordSink", "Repository"]
+__all__ = ["BatchStore", "DbOp", "OperationStore", "RecordSink", "Repository", "ScheduleStore"]
 
 type DbOp[T] = Callable[[AsyncConnection], Awaitable[T]]
 """DbWriter.submit に渡す書き込み。1つのトランザクションの中で呼ばれる。"""
@@ -115,6 +118,26 @@ class Repository(Protocol):
         """新しい順（started_at、id の降順）。"""
         ...
 
+    async def schedules(self) -> list[ScheduleRecord]:
+        """id の順。"""
+        ...
+
+    async def schedule(self, schedule_id: int) -> ScheduleRecord | None: ...
+
+    async def schedule_runs(
+        self, schedule_id: int, *, before: tuple[datetime, int] | None = None, limit: int
+    ) -> list[ScheduleRunRecord]:
+        """新しい順（planned_at、id の降順）。"""
+        ...
+
+    async def open_schedule_runs(self) -> list[ScheduleRunRecord]:
+        """終わっていない window の実行。"""
+        ...
+
+    async def last_planned(self) -> dict[int, datetime]:
+        """スケジュールごとの、記録のある最後の予定時刻。"""
+        ...
+
     async def token(self, token_hash: str) -> Identity | None: ...
 
     async def user(self, name: str) -> UserRecord | None: ...
@@ -153,4 +176,52 @@ class OperationStore(Protocol):
 
     async def end_active_holds(self, at: datetime) -> int:
         """前回の起動で active のまま残った保持を ended（restarted）にする。"""
+        ...
+
+
+class ScheduleStore(Protocol):
+    """スケジュールの書き込み。実装は DbWriter.submit を通し、呼んだ順に書く。"""
+
+    async def add_schedule(self, definition: Definition, at: datetime) -> ScheduleRecord: ...
+
+    async def save_schedule(self, record: ScheduleRecord) -> None: ...
+
+    async def delete_schedule(self, schedule_id: int) -> None:
+        """定義だけを消す。実行の履歴は保持期間まで残す。"""
+        ...
+
+    async def add_run(
+        self,
+        *,
+        schedule_id: int,
+        planned_at: datetime,
+        action: Action,
+        result: RunResult,
+        request_id: str | None = None,
+        detail: RunDetail | None = None,
+        ends_at: datetime | None = None,
+    ) -> ScheduleRunRecord | None:
+        """予定1回の行を作る。(schedule_id, planned_at) の行がもうあれば None（実行済み）。"""
+        ...
+
+    async def set_run_result(
+        self, run_id: int, result: RunResult, detail: RunDetail | None
+    ) -> None: ...
+
+    async def skip_run(self, run_id: int, detail: RunDetail, at: datetime) -> None:
+        """見送る：request_id を消し、終わったことにする。"""
+        ...
+
+    async def end_run(self, run_id: int, at: datetime) -> None: ...
+
+    async def add_renewal(self, run_id: int, planned_at: datetime, request_id: str) -> bool:
+        """送り直しの行を作る。もうあれば偽。"""
+        ...
+
+    async def set_renewal_result(
+        self, run_id: int, planned_at: datetime, result: RunResult
+    ) -> None: ...
+
+    async def fail_unfinished_runs(self) -> None:
+        """前回の起動で結果を待っていた実行と送り直しを failed（restarted）にする。"""
         ...

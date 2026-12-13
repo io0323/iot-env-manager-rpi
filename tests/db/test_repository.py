@@ -18,14 +18,16 @@ from envmgr.adapters.db.store import SqliteStore, insert_token
 from envmgr.adapters.db.time import from_ms, to_ms
 from envmgr.domain.access import Identity, hash_token
 from envmgr.domain.outages import Outage
-from envmgr.services.ports import BatchStore, OperationStore, Repository
-from envmgr.services.records import HoldRecord, UserRecord
+from envmgr.domain.schedules import RunResult
+from envmgr.services.ports import BatchStore, OperationStore, Repository, ScheduleStore
+from envmgr.services.records import HoldRecord, ScheduleRecord, UserRecord
 from envmgr.services.writer import DbWriter
 from tests.helpers import T0, virtual_clock
 from tests.memory import MemoryRepository
 from tests.records import (
     CPP,
     GW,
+    WET,
     at,
     make_actuator,
     make_device,
@@ -33,6 +35,8 @@ from tests.records import (
     make_reading,
     make_request,
     make_skew,
+    pulse,
+    window,
 )
 
 
@@ -196,9 +200,13 @@ async def test_failed_batch_leaves_nothing(
 # ---------------------------------------------------------------- 要求・保持・ユーザー
 
 
+class Writes(OperationStore, ScheduleStore, Protocol):
+    """SqliteOperations と MemoryRepository が持つ書き込みのすべて。"""
+
+
 @dataclass
 class Operations:
-    write: OperationStore
+    write: Writes
     read: Repository
 
 
@@ -308,6 +316,72 @@ async def test_holds_end_once_and_are_paged(ops: Operations) -> None:
     assert await ops.read.holds(status="active", limit=10) == [holds[2], holds[0]]
     assert await ops.read.holds(before=(at(1), holds[2].id), limit=10) == [ended, holds[0]]
     assert len(await ops.read.holds(limit=1)) == 1
+
+
+async def test_schedules(ops: Operations) -> None:
+    first = await ops.write.add_schedule(pulse(skip_if=(WET,)), T0)
+    second = await ops.write.add_schedule(window(enabled=False), T0)
+    assert await ops.read.schedules() == [first, second]
+    edited = ScheduleRecord(first.id, window("00:00", "23:59", ("mon", "sun")), at(5))
+    await ops.write.save_schedule(edited)
+    assert await ops.read.schedule(first.id) == edited
+    await ops.write.delete_schedule(second.id)
+    assert await ops.read.schedule(second.id) is None
+    third = await ops.write.add_schedule(pulse(), T0)
+    assert third.id > second.id  # request_id のもとになるので、消した ID は使い回さない
+
+
+async def test_schedule_runs_are_unique_per_occurrence(ops: Operations) -> None:
+    action = window().action
+    run = await ops.write.add_run(
+        schedule_id=1,
+        planned_at=at(60),
+        action=action,
+        result="sent",
+        request_id="r",
+        ends_at=at(180),
+    )
+    assert run is not None
+    again = await ops.write.add_run(
+        schedule_id=1, planned_at=at(60), action=pulse().action, result="skipped", detail="missed"
+    )
+    assert again is None
+    other = await ops.write.add_run(
+        schedule_id=2, planned_at=at(60), action=action, result="skipped", detail="missed"
+    )
+    later = await ops.write.add_run(schedule_id=1, planned_at=at(90), action=action, result="sent")
+    assert other is not None and later is not None
+    assert await ops.read.open_schedule_runs() == [run]
+    assert await ops.read.last_planned() == {1: at(90), 2: at(60)}
+
+    assert await ops.write.add_renewal(run.id, at(80), "a") is True
+    assert await ops.write.add_renewal(run.id, at(80), "a") is False
+    results: tuple[tuple[int, RunResult], ...] = ((100, "rejected"), (120, "failed"), (140, "done"))
+    for seconds, result in results:
+        assert await ops.write.add_renewal(run.id, at(seconds), "a")
+        await ops.write.set_renewal_result(run.id, at(seconds), result)
+    await ops.write.set_run_result(run.id, "rejected", "lower_priority")
+    await ops.write.end_run(run.id, at(181))
+    assert await ops.read.open_schedule_runs() == []
+    expected = replace(
+        run,
+        result="rejected",
+        detail="lower_priority",
+        ended_at=at(181),
+        renewals=4,
+        renewals_failed=2,
+    )
+    assert await ops.read.schedule_runs(1, limit=10) == [later, expected]
+    assert await ops.read.schedule_runs(1, limit=1) == [later]
+    assert await ops.read.schedule_runs(1, before=(at(90), later.id), limit=10) == [expected]
+
+    await ops.write.fail_unfinished_runs()
+    (unfinished, kept) = await ops.read.schedule_runs(1, limit=10)
+    assert (unfinished.result, unfinished.detail) == ("failed", "restarted")
+    assert kept == replace(expected, renewals_failed=3)
+    await ops.write.skip_run(later.id, "skip_if", at(91))
+    (skipped, _) = await ops.read.schedule_runs(1, limit=10)
+    assert (skipped.result, skipped.detail, skipped.request_id) == ("skipped", "skip_if", None)
 
 
 async def test_user(store: SqliteStore, repository: SqliteRepository) -> None:

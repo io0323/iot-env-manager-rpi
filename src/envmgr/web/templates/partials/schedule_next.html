@@ -1,0 +1,2 @@
+{% if running_until %}<p><span class="mark done">実行中</span> {{ local(running_until) }} まで</p>{% endif %}
+<p>次回：{{ local(next_at) if enabled else "無効" }}</p>
