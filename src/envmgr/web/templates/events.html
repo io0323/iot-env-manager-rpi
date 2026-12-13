@@ -51,7 +51,7 @@
 {% if notifications is not none %}
 <h2>直近の通知</h2>
 <div class="scroll">
-  <table>
+  <table class="notices">
     <thead><tr><th>時刻</th><th>内容</th><th>送り先</th><th>状態</th></tr></thead>
     <tbody>{% include "partials/notification_rows.html" %}</tbody>
   </table>

@@ -49,6 +49,7 @@ caption { text-align: left; color: var(--sub); }
 th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 table.stats { min-width: 900px; }
 table.history { min-width: 760px; }
+table.notices { min-width: 600px; }
 td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lines { white-space: pre-line; overflow-wrap: anywhere; }
 code { font-size: .85rem; overflow-wrap: anywhere; }

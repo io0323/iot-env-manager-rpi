@@ -26,6 +26,7 @@ from envmgr.config import Settings, load_settings
 from envmgr.contract_scenario import STEPS, run_contract_scenario
 from envmgr.domain.boot import BootDecision
 from envmgr.lifecycle import Container, build_container, package_version, state_payload_factory
+from envmgr.services.records import NotificationRecord
 from tests.helpers import (
     SESSION_SECRET,
     T0,
@@ -492,8 +493,13 @@ async def test_notifications_are_wired_and_survive_a_restart(
     await container.start()
     receive(container, "event", {"code": "SENSOR_FAULT", "severity": "warning"})
     receive(container, "event", {"code": "SENSOR_RECOVERED", "severity": "info"})
-    await wait_until(lambda: len(sender.sent) == 3)
-    rows = await container.repository.notifications(limit=10)
+    rows: list[NotificationRecord] = []
+
+    async def all_sent() -> bool:  # 送ったあとで、結果を記録する
+        rows[:] = await container.repository.notifications(limit=10)
+        return [r.status for r in rows] == ["sent"] * 3
+
+    await wait_until_async(all_sent)
     await container.stop()
     assert [(r.kind, r.dedupe_key, r.status) for r in reversed(rows)] == [
         ("alert", "event:mcu-cpp-01:SENSOR_FAULT", "sent"),
