@@ -1,8 +1,17 @@
-# 開発・テスト用の Mosquitto（共通仕様の deploy/mosquitto の設定と ACL を使う）。
-# 先にパスワードファイルを作る（make mosquitto が行う）：
+# 開発・テストの Mosquitto と、デモ（Mosquitto・シミュレータ・app04）。
+#
+# 開発・テスト：Mosquitto だけを起こす（make mosquitto が行う）
 #   IOTSPEC_MQTT_PASSWORD=... external/iot-common-spec/deploy/mosquitto/gen_passwd.sh
 #   docker compose up -d mosquitto
-# ホスト側のポートは MQTT_HOST_PORT（既定 1883）。手元で 1883 が使われていれば別の番号にする。
+#
+# デモ（README の「デモ」）：
+#   cp .env.example .env    # 秘密を書き換える
+#   make demo-init          # パスワードファイル、DB の移行、過去データ、管理者ユーザー
+#   docker compose up       # http://localhost:8000（APP04_HTTP_PORT）
+#
+# 秘密は .env から読む（無ければ MQTT は開発用の既定値、セッションの鍵は空で app04 が起動を断る）。
+# Mosquitto は共通仕様の deploy/mosquitto の設定と ACL を使う。ホスト側のポートは MQTT_HOST_PORT
+# （既定 1883）。手元で 1883 が使われていれば別の番号にする。
 services:
   mosquitto:
     image: eclipse-mosquitto:2
@@ -10,3 +19,44 @@ services:
       - "${MQTT_HOST_PORT:-1883}:1883"
     volumes:
       - ./external/iot-common-spec/deploy/mosquitto:/mosquitto/config:ro
+
+  # iotspec-sim の mcu-cpp-01 と gw-01 簡易版（request/ack を返す）。シナリオの開始時刻を今にして流す
+  # （docs/open-questions.md OQ-9）。シナリオの長さ（1時間）は30日に延ばす
+  sim:
+    build: .
+    image: iot-env-manager-rpi-app04
+    command:
+      - python
+      - -m
+      - envmgr.sim.live
+      - sim/scenarios/app04_demo.yaml
+      - --site
+      - ${APP04_SITE:-home}
+      - --duration-s
+      - "2592000"
+    environment:
+      IOTSPEC_MQTT_URL: mqtt://mosquitto:1883
+      IOTSPEC_MQTT_PASSWORD: ${IOTSPEC_MQTT_PASSWORD:-iotspec-dev}
+    depends_on:
+      - mosquitto
+    # ブローカーを再起動すると止まるので、起こし直す
+    restart: unless-stopped
+
+  app04:
+    build: .
+    image: iot-env-manager-rpi-app04
+    ports:
+      - "${APP04_HTTP_PORT:-8000}:8000"
+    environment:
+      APP04_MQTT_URL: mqtt://mosquitto:1883
+      APP04_MQTT_PASSWORD: ${IOTSPEC_MQTT_PASSWORD:-iotspec-dev}
+      APP04_SESSION_SECRET: ${APP04_SESSION_SECRET:-}
+      APP04_SITE: ${APP04_SITE:-home}
+    volumes:
+      - app04-data:/var/lib/app04
+    depends_on:
+      - mosquitto
+    stop_grace_period: 15s
+
+volumes:
+  app04-data:

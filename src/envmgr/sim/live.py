@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     broker = broker_from_env()
     print(
-        f"{scenario.name}: 今から {scenario.duration_s:g} 秒、site {scenario.site}、"
+        f"{scenario.name}: 今から {scenario.duration_s:,.0f} 秒、site {scenario.site}、"
         f"{broker.host}:{broker.port} へ",
         flush=True,
     )
