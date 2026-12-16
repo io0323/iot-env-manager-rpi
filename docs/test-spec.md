@@ -15,7 +15,12 @@
 |---|---|---|
 | 単体・DB・API（既定） | `uv run pytest` | なし |
 | MQTT 結合 | `make test-mqtt`（`uv run pytest -m mqtt`） | Docker の Mosquitto |
-| 契約 | `make contract` | Docker の Mosquitto、`iotspec-contract --role app-01` |
+| 契約 | `make contract`（10チェック、省略なし） | Docker の Mosquitto、`iotspec-contract --role app-01` |
+| E2E | `make test-e2e`（`uv run pytest -m e2e`） | Docker の Mosquitto、Chromium（初回は `uv run playwright install chromium`） |
+| 性能 | `make test-perf`（`uv run pytest -m perf -s`、10分ほど） | Docker の Mosquitto |
+| デモ | `make demo-init` → `docker compose up -d` | Docker |
+
+手元で 1883 番が使われていれば `MQTT_HOST_PORT=11883 make …` のように別の番号を渡す。
 
 時刻は VirtualClock で進め、待ちは `wait_until(pred, timeout)`（上限付きの条件待ち）で書く。固定の sleep は使わない。
 
@@ -335,3 +340,97 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 | test_settings.py（設定） | admin だけ、CSRF、秘密を出さない、しきい値の表示、テスト送信 | 詳細 第8章「認証と権限」 |
 | test_settings.py（トークン） | 平文は発行の応答に一度だけ（no-store、ログにも出さない）、発行したら使える、失効したら使えない | 詳細 第8章「認証と権限」 |
 | test_settings.py（通知の履歴） | 送り先が落ちていても /events に再送待ち・failed が出る、ページ送り | 詳細 第9章「通知」、D4 |
+
+## P6（v0.9.0）
+
+### 単体（tests/unit）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_sim_live.py | デモ・性能試験用の模擬デバイス（`python -m envmgr.sim.live`）：シナリオの開始時刻・site・長さを今に合わせる、読めないシナリオは終了コード 2、ブローカーにつながらなければ 1 | 詳細 第11章、FR-13 |
+| test_cli.py::test_db_check | `app04 db check`（systemd の ExecStartPre）：DB を作らず、移行が最新でなければ終了コード 2 | 詳細 第10章、NFR-08 |
+
+### MQTT 結合（tests/integration、`-m mqtt`）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_mqtt_notify.py::test_event_from_the_broker_is_notified_and_recovered | ブローカーから受けた warning の event が通知の行（dedupe_key にチャネル）になり、復旧のコードで閉じる | 詳細 第9章「通知」、FR-08、OQ-22 |
+| test_mqtt_notify.py::test_received_values_are_aggregated_per_minute | ブローカーから受けた値が1分集約（平均・最小・最大・件数）になる | 詳細 第5章、FR-02 |
+
+### E2E（tests/e2e、`-m e2e`、Playwright・Chromium）
+
+app04 を別のプロセスで起動し（30日分の過去データ、`envmgr.sim.live` の模擬デバイス）、ブラウザで操作する。
+`E2E_SCREENSHOT_DIR=docs/images` で README の画面写真を撮り直せる。
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_screens.py::test_login_is_required_and_wrong_passwords_are_refused | ログインしていなければ /login?next=… に回す。パスワードの誤りを断る | FR-12、詳細 第8章 |
+| test_screens.py::test_dashboard_shows_the_latest_values | 模擬デバイスの最新値が出る。接続中は「データ更新停止中」を出さない | FR-01・FR-03 |
+| test_screens.py::test_30_day_chart | 30日・複数チャネルのグラフ、粒度は1時間平均 | FR-04 |
+| test_screens.py::test_single_operation_shows_progress_until_the_end | 単発の操作が作品03（gw_01_lite）まで届き、「実行しました」で問い合わせをやめる | FR-06、D6 |
+| test_screens.py::test_hold_and_release | 保持すると「保持中」、単発は押せない。解除で戻る | FR-06、OQ-14 |
+| test_screens.py::test_create_a_schedule | 画面からスケジュールを登録し、一覧に出る | FR-07 |
+| test_screens.py::test_csv_download | /analytics の統計の表、CSV（BOM、先頭の列は ts） | FR-05 |
+| test_screens.py::test_daily_and_weekly_reports | 起動のときに作った日次・週次レポートを一覧から開ける（図つき） | FR-10・FR-11 |
+| test_screens.py::test_phone_width | 幅360px で7画面とも横にはみ出さない | NFR-10 |
+| test_screens.py::test_screens_and_api_work_while_the_broker_is_down | Mosquitto を止めると帯「データ更新停止中（最終受信：…）」、操作のボタンを止める、グラフと API は保存済みのデータで動く。起こすとつなぎ直す | NFR-09、FR-09 |
+
+### 性能（tests/perf、`-m perf`）
+
+結果は `var/perf/results.json` に書き、[perf-results.md](perf-results.md) に転記する。
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_nfr01_response.py::test_dashboard_within_one_second | 1年分の模擬データ＋動いている模擬デバイスで、ダッシュボードが1秒以内（50回の最大） | NFR-01 |
+| test_nfr01_response.py::test_30_day_chart_within_two_seconds | 30日・8系列のグラフ（ページ＋データ）が2秒以内、全系列に点がある | NFR-01、FR-04 |
+| test_nfr01_response.py::test_reference_api_p95_within_300ms | 参照系の API 17種類（30日・365日の集約を含む）がそれぞれ p95 300ms 以内 | NFR-01、FR-09 |
+| test_nfr02_ingest.py::test_200_messages_per_second_for_5_minutes | 毎秒200件を5分、送った数と保存した行が一致、拒否・キューあふれ・書き込みの失敗が0、その間の API も p95 300ms 以内 | NFR-02・NFR-03（1秒単位の一括） |
+| test_nfr03_storage.py::test_two_years_fit_in_2gb | 2年分（11チャネル）に保持の規則を当てたあとの DB が 2GB 以内、auto_vacuum incremental | NFR-03、FR-02 |
+
+### 配備（CI）
+
+| ジョブ | 確かめること | 根拠 |
+|---|---|---|
+| demo | `.env` を作って `make demo-init` → `docker compose up -d` で、ブローカー・模擬デバイス・app04 が立ち上がり、ログイン・最新値11チャネル・時刻ずれ0 | 受け入れ基準3、詳細 第11章 |
+| systemd | `systemd-analyze verify deploy/systemd/app04.service` | NFR-08、詳細 第10章 |
+
+## 要件との対応（FR-01〜13・NFR-01〜10）
+
+結合は MQTT 結合（`-m mqtt`）・E2E（`-m e2e`）・契約（`make contract`）・性能（`-m perf`）を指す。
+
+| 要件 | 単体・DB・API | 結合 |
+|---|---|---|
+| FR-01 データ収集 | test_ingestor.py（判定の1〜9）、test_quality_records.py | test_mqtt_storage.py::test_simulated_devices_reach_db_and_api、test_mqtt_boot.py::test_ingest_and_clock_skew_without_clock_skew_event、e2e test_dashboard_shows_the_latest_values、契約 |
+| FR-02 保存と集約 | test_maintenance.py（保持の境界、集約と生データの一致） | test_mqtt_notify.py::test_received_values_are_aggregated_per_minute、perf test_two_years_fit_in_2gb |
+| FR-03 ダッシュボード | test_pages.py::test_dashboard ほか | e2e test_dashboard_shows_the_latest_values・test_screens_and_api_work_while_the_broker_is_down |
+| FR-04 時系列表示 | test_pages.py::test_chart_data・test_chart_resolution_and_range、test_reference_api.py | e2e test_30_day_chart、perf test_30_day_chart_within_two_seconds |
+| FR-05 分析 | test_analytics.py（DB・API） | e2e test_csv_download |
+| FR-06 手動操作 | test_requests.py、test_operations_api.py | test_mqtt_requests.py::test_request_is_accepted_then_done・test_hold_renews_with_new_request_ids、e2e test_single_operation_shows_progress_until_the_end・test_hold_and_release、契約 |
+| FR-07 スケジュール | test_schedules.py | test_mqtt_requests.py::test_schedule_pulse_is_done、e2e test_create_a_schedule |
+| FR-08 異常通知 | test_notifier.py、test_senders.py、test_lifecycle.py | test_mqtt_notify.py::test_event_from_the_broker_is_notified_and_recovered |
+| FR-09 REST API | test_reference_api.py、test_operations_api.py、test_reports.py::test_notifications_api | perf test_reference_api_p95_within_300ms、e2e test_screens_and_api_work_while_the_broker_is_down |
+| FR-10 日次レポート | test_reports.py（単体・DB） | e2e test_daily_and_weekly_reports |
+| FR-11 週次レポート | test_reports.py（週次） | e2e test_daily_and_weekly_reports |
+| FR-12 認証 | test_auth.py（セッション、CSRF、権限）、test_login.py（ロック）、test_settings.py（トークン） | e2e test_login_is_required_and_wrong_passwords_are_refused、perf・e2e の API はトークンで呼ぶ |
+| FR-13 デバイスシミュレータ | test_seed_history.py、test_sim_live.py | test_mqtt_storage.py::test_simulated_devices_reach_db_and_api、e2e・perf・demo の模擬デバイス |
+| NFR-01 応答性 | — | perf test_nfr01_response.py（3件） |
+| NFR-02 取り込み性能 | test_writer.py（DB、1秒単位のバッチ） | perf test_200_messages_per_second_for_5_minutes |
+| NFR-03 ストレージ | test_maintenance.py | perf test_two_years_fit_in_2gb |
+| NFR-04 型と静的解析 | CI の lint・typecheck（ruff、mypy strict） | — |
+| NFR-05 テスト品質 | CI の test（`pytest --cov`、85%以上） | — |
+| NFR-06 時刻 | test_reports.py（日本時間の0時）、test_analytics.py（CSV の日本時間） | — |
+| NFR-07 セキュリティ | test_config.py（秘密）、test_cli.py（Argon2 のハッシュ）、test_auth.py（CSRF）、test_settings.py・test_senders.py（秘密を出さない） | — |
+| NFR-08 運用 | test_config.py、test_process_lock.py、test_cli.py::test_db_check | CI の systemd |
+| NFR-09 可用性 | test_health.py、test_pages.py（切断の帯） | e2e test_screens_and_api_work_while_the_broker_is_down、test_mqtt_boot.py::test_reconnect_after_broker_restart_does_not_repeat_boot |
+| NFR-10 使いやすさ | — | e2e test_phone_width |
+
+## 受け入れ基準（MVP）の根拠
+
+要件定義書「受け入れ基準（MVP）」の3つ。
+
+1. **FR-01〜10・12・13 がテスト仕様書に紐付き、結合テストで合格している** — 上の表のとおり、どの要件にも結合の列のテストがある。
+   `uv run pytest -m mqtt`・`uv run pytest -m e2e`・`make contract`（10チェック、省略なし）が CI の mqtt・e2e・contract ジョブで合格。
+2. **シミュレータの1年分のデータで NFR-01〜03 を満たし、結果を README に載せている** — `uv run pytest -m perf`（1年分の過去データ、
+   NFR-03 は2年分）の値を [perf-results.md](perf-results.md) に記録し、README の「品質」に要約を載せた。
+3. **`docker compose up` でシミュレータ・ブローカー・本アプリが立ち上がり、デモできる** — CI の demo ジョブ（上の「配備」）。
+   手順は README の「デモ」。
