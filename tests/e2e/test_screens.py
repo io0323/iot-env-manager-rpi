@@ -93,9 +93,9 @@ def test_create_a_schedule(operator: Page) -> None:
     form.get_by_label("単発（決まった時刻に、秒数だけ動かす）").check()
     form.get_by_label("時刻", exact=True).fill("06:30")
     form.get_by_label(re.compile("動かす秒数")).fill("15")
-    form.locator('button[type="submit"]').click()
-    operator.goto("/schedules")
+    form.locator('button[type="submit"]').click()  # 保存すると一覧を読み込み直す
     expect(operator.get_by_role("link", name="E2E 朝の水やり")).to_be_visible()
+    expect(operator).to_have_url("/schedules")
     screenshot(operator, "schedules")
 
 
