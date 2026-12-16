@@ -18,8 +18,9 @@ from typing import Final
 import pytest
 
 from tests.integration.support import BROKER_URL, PASSWORD, REPO_ROOT
-from tests.perf.conftest import AppProcess, Results, percentile, poll_until
+from tests.perf.conftest import Results, percentile
 from tests.perf.test_nfr01_response import API_P95_LIMIT_S, ms, reference_requests, summary, timed
+from tests.process import AppProcess, poll_until
 
 pytestmark = pytest.mark.perf
 

@@ -21,7 +21,8 @@ from envmgr.adapters.db.engine import writer_engine
 from envmgr.adapters.db.maintenance import delete_expired, expire_targets, incremental_vacuum
 from envmgr.constants import RETENTION_1H_DAYS
 from tests.helpers import SESSION_SECRET
-from tests.perf.conftest import Results, run_app04
+from tests.perf.conftest import Results
+from tests.process import run_app04
 
 pytestmark = pytest.mark.perf
 

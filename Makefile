@@ -4,6 +4,7 @@
 #   make mosquitto                Mosquitto を起こす（パスワードは IOTSPEC_MQTT_PASSWORD）
 #   make test-mqtt                MQTT 結合テスト（Mosquitto を起こしてから）
 #   make contract                 契約テスト iotspec-contract --role app-01
+#   make test-e2e                 画面の E2E（Playwright。初回は uv run playwright install chromium）
 #   make test-perf                性能試験 NFR-01〜03（Mosquitto を起こしてから。10分ほど）
 #
 # 手元で 1883 番が使われていれば MQTT_HOST_PORT=11883 のように別の番号を渡す。
@@ -16,7 +17,7 @@ CONTRACT_DURATION_S ?= 30
 
 export MQTT_HOST_PORT IOTSPEC_MQTT_PASSWORD IOTSPEC_MQTT_URL
 
-.PHONY: lint format typecheck test test-mqtt test-perf coverage mosquitto mosquitto-down contract
+.PHONY: lint format typecheck test test-mqtt test-e2e test-perf coverage mosquitto mosquitto-down contract
 
 lint:
 	$(UV) run ruff check .
@@ -43,6 +44,9 @@ mosquitto-down:
 
 test-mqtt: mosquitto
 	$(UV) run pytest -m mqtt
+
+test-e2e: mosquitto
+	$(UV) run pytest -m e2e
 
 test-perf: mosquitto
 	$(UV) run pytest -m perf -s

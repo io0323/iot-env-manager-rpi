@@ -16,9 +16,10 @@ import httpx
 import pytest
 
 from envmgr.web.charts import MAX_SERIES
-from tests.perf.conftest import CHART_SERIES, AppProcess, Results, percentile
+from tests.perf.conftest import CHART_SERIES, Results, percentile
+from tests.process import AppProcess
 
-pytestmark = [pytest.mark.perf, pytest.mark.usefixtures("live_devices")]
+pytestmark = [pytest.mark.perf, pytest.mark.usefixtures("live")]
 
 SAMPLES: Final = 50
 WARMUP: Final = 3

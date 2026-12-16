@@ -81,6 +81,33 @@ jobs:
         if: failure()
         run: docker compose logs mosquitto
 
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      IOTSPEC_MQTT_URL: mqtt://localhost:1883
+      IOTSPEC_MQTT_PASSWORD: ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Chromium（Playwright）
+        run: uv run playwright install --with-deps chromium
+      - name: Mosquitto（共通仕様の設定・ACL・パスワード）
+        run: make mosquitto
+      - name: 画面の E2E
+        run: uv run pytest -m e2e -v --tracing retain-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: |
+            var/e2e/
+            test-results/
+
   contract:
     runs-on: ubuntu-latest
     env:
