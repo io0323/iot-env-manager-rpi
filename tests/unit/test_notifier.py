@@ -9,7 +9,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from envmgr.domain.notify_rules import PROBLEM_OF, Channel, is_suppressed, retry_at
+from envmgr.domain.notify_rules import (
+    PROBLEM_OF,
+    Channel,
+    event_target,
+    is_suppressed,
+    retry_at,
+)
 from envmgr.services.holds import HoldManager
 from envmgr.services.notifier import Notifier
 from envmgr.services.ports import SendError
@@ -122,14 +128,85 @@ async def test_event_and_its_recovery(rig: NotifyRig) -> None:
         )
     ]
     await rig.after(60)
-    await rig.event("THRESHOLD_CLEARED", "info")
+    await rig.event("THRESHOLD_CLEARED", "info", channel="temp_air")
     assert rig.titles()[1:] == ["[復旧] mcu-cpp-01 THRESHOLD_CLEARED"]
     alert, recovery = rig.rows()
-    key = "event:mcu-cpp-01:THRESHOLD_EXCEEDED"
+    key = "event:mcu-cpp-01:THRESHOLD_EXCEEDED:temp_air"
     assert (alert.dedupe_key, alert.kind, alert.status) == (key, "alert", "sent")
     assert (recovery.dedupe_key, recovery.kind, recovery.sent_at) == (key, "recovery", at(60))
-    await rig.event("THRESHOLD_CLEARED", "info")  # 復旧は1回だけ
+    await rig.event("THRESHOLD_CLEARED", "info", channel="temp_air")  # 復旧は1回だけ
     assert len(rig.rows()) == 2
+
+
+def test_event_target() -> None:
+    """OQ-22 (2)：対象はチャネル（event の channel、無ければ detail の channel）か、対象の機器。"""
+    assert event_target("THRESHOLD_EXCEEDED", "soil") == "soil"
+    assert event_target("HOST_RESOURCE_HIGH", None, {"channel": "cpu_temp"}) == "cpu_temp"
+    assert event_target("DEVICE_OFFLINE", None, {"device_id": C01}) == C01
+    assert event_target("DEVICE_OFFLINE", "soil") is None  # 機器の event はチャネルを見ない
+    assert event_target("RULE_FIRED", None, {"rule_id": "r1"}) is None
+    assert event_target("SENSOR_FAULT", "", {"channel": 3}) is None  # 文字列でないものは使わない
+
+
+async def test_each_channel_is_a_separate_notification(rig: NotifyRig) -> None:
+    """temp_air と soil のしきい値超過は別の通知で、復旧もそれぞれに対応する。"""
+    await rig.event("THRESHOLD_EXCEEDED", channel="temp_air")
+    await rig.event("THRESHOLD_EXCEEDED", channel="soil")
+    await rig.event("THRESHOLD_CLEARED", "info", channel="soil")
+    assert [(r.kind, r.dedupe_key) for r in rig.rows()] == [
+        ("alert", "event:mcu-cpp-01:THRESHOLD_EXCEEDED:temp_air"),
+        ("alert", "event:mcu-cpp-01:THRESHOLD_EXCEEDED:soil"),
+        ("recovery", "event:mcu-cpp-01:THRESHOLD_EXCEEDED:soil"),
+    ]
+
+
+async def test_each_device_offline_from_the_gateway_is_separate(rig: NotifyRig) -> None:
+    """gw-01 が出す別々の機器の DEVICE_OFFLINE は別の通知（対象は detail.device_id）。"""
+    for device in (C01, "mcu-c-02"):
+        await rig.event("DEVICE_OFFLINE", device=GW, detail={"device_id": device})
+    await rig.event("DEVICE_ONLINE", "info", device=GW, detail={"device_id": "mcu-c-02"})
+    assert [(r.kind, r.dedupe_key) for r in rig.rows()] == [
+        ("alert", "event:gw-01:DEVICE_OFFLINE:mcu-c-01"),
+        ("alert", "event:gw-01:DEVICE_OFFLINE:mcu-c-02"),
+        ("recovery", "event:gw-01:DEVICE_OFFLINE:mcu-c-02"),
+    ]
+
+
+async def test_recurrence_is_notified_when_the_suppression_ends(rig: NotifyRig) -> None:
+    """OQ-22 (1)：復旧のあと30分以内に再発し、抑制が明けても続いていれば、もう一度知らせる。"""
+    await rig.event("THRESHOLD_EXCEEDED", channel="soil")
+    await rig.after(5 * MINUTE)
+    await rig.event("THRESHOLD_CLEARED", "info", channel="soil")
+    await rig.after(5 * MINUTE)
+    await rig.event("THRESHOLD_EXCEEDED", "critical", channel="soil")  # 抑制される
+    await rig.after(20 * MINUTE - 1)
+    assert [r.kind for r in rig.rows()] == ["alert", "recovery"]
+    await rig.after(1)  # 最初の通知から30分
+    assert [r.kind for r in rig.rows()] == ["alert", "recovery", "alert"]
+    assert rig.titles()[-1] == "[critical] mcu-cpp-01 THRESHOLD_EXCEEDED"
+    assert rig.rows()[-1].created_at == at(30 * MINUTE)
+    await rig.event("THRESHOLD_CLEARED", "info", channel="soil")  # その復旧も知らせる
+    assert [r.kind for r in rig.rows()][-1] == "recovery"
+
+
+async def test_recurrence_that_recovered_while_suppressed_is_not_notified(rig: NotifyRig) -> None:
+    await rig.event("THRESHOLD_EXCEEDED", channel="soil")
+    await rig.event("THRESHOLD_CLEARED", "info", channel="soil")  # 復旧を送っても抑制は解かない
+    await rig.after(MINUTE)
+    await rig.event("THRESHOLD_EXCEEDED", channel="soil")
+    await rig.after(MINUTE)
+    await rig.event("THRESHOLD_CLEARED", "info", channel="soil")
+    await rig.after(60 * MINUTE)
+    assert [r.kind for r in rig.rows()] == ["alert", "recovery"]
+
+
+async def test_repeats_of_a_notified_problem_are_not_notified_again(rig: NotifyRig) -> None:
+    """復旧していない（知らせ済みの異常が続いている）間の繰り返しは、明けても知らせない。"""
+    await rig.event("THRESHOLD_EXCEEDED", channel="soil")
+    await rig.after(10 * MINUTE)
+    await rig.event("THRESHOLD_EXCEEDED", channel="soil")
+    await rig.after(60 * MINUTE)
+    assert len(rig.rows()) == 1
 
 
 @pytest.mark.parametrize(("recovered", "problem"), sorted(PROBLEM_OF.items()))

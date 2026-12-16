@@ -3,6 +3,7 @@
     app04 serve [--host H] [--port P]           アプリを起動（uvicorn、1ワーカー）
     app04 --contract-scenario                   契約テスト用の動き（第11章）
     app04 db upgrade                            DB を作り、Alembic の移行を適用
+    app04 db check                              移行が最新まで適用済みか確かめる（systemd 用）
     app04 token create --role R --name N        API トークンを発行（平文は一度だけ表示）
     app04 user create --role R --name N         画面のユーザーを作る（パスワードは標準入力から）
     app04 report --kind K --date YYYY-MM-DD     レポートを作る（同じ期間のものは置き換える）
@@ -84,6 +85,7 @@ def _parser() -> argparse.ArgumentParser:
 
     db = sub.add_parser("db", help="DB の操作").add_subparsers(dest="db_command", required=True)
     db.add_parser("upgrade", help="DB を作り、Alembic の移行を適用する")
+    db.add_parser("check", help="移行が最新まで適用済みか確かめる（違えば終了コード 2）")
 
     token = sub.add_parser("token", help="API トークン").add_subparsers(
         dest="token_command", required=True
@@ -199,6 +201,20 @@ def _db_upgrade() -> int:
         return settings
     try:
         revision = upgrade(settings.db_path)
+    except MigrationError as exc:
+        print(f"app04: {exc}", file=sys.stderr)
+        return EXIT_CONFIG_ERROR
+    print(f"{settings.db_path}: 移行 {revision} まで適用済み")
+    return EXIT_OK
+
+
+def _db_check() -> int:
+    """systemd の ExecStartPre 用。DB を作らず、変えない。"""
+    settings = _load(load_storage_settings)
+    if isinstance(settings, int):
+        return settings
+    try:
+        revision = check_migrated(settings.db_path)
     except MigrationError as exc:
         print(f"app04: {exc}", file=sys.stderr)
         return EXIT_CONFIG_ERROR
@@ -338,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         return _serve(args.host, args.port)
     if args.command == "db":
-        return _db_upgrade()
+        return _db_check() if args.db_command == "check" else _db_upgrade()
     if args.command == "token":
         return _token_create(args.role, args.name)
     if args.command == "user":

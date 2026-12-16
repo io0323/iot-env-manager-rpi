@@ -3,6 +3,11 @@ name: ci
 on:
   push:
   workflow_dispatch:
+    inputs:
+      perf:
+        description: 性能試験（NFR-01〜03、-m perf、10分ほど）も回す
+        type: boolean
+        default: false
 
 jobs:
   lint:
@@ -76,6 +81,86 @@ jobs:
         if: failure()
         run: docker compose logs mosquitto
 
+  demo:
+    # 受け入れ基準：docker compose up でブローカー・シミュレータ・app04 が立ち上がり、デモできる
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: .env（.env.example の秘密を乱数に替える）
+        run: |
+          sed -e "s/^IOTSPEC_MQTT_PASSWORD=.*/IOTSPEC_MQTT_PASSWORD=$(openssl rand -hex 16)/" \
+              -e "s/^APP04_SESSION_SECRET=.*/APP04_SESSION_SECRET=$(openssl rand -hex 32)/" \
+              .env.example > .env
+      - name: make demo-init
+        run: make demo-init
+        env:
+          DEMO_ADMIN_PASSWORD: ci-demo-admin
+      - name: docker compose up
+        run: docker compose up -d
+      - name: 画面と API が動き、シミュレータの値が届く
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf localhost:8000/health | grep -q '"connected":true' && break
+            sleep 1
+          done
+          curl -sf -c cookies -o /dev/null -w '%{http_code}\n' \
+            -d 'name=admin&password=ci-demo-admin' localhost:8000/login | grep -qx 303
+          for i in $(seq 1 60); do
+            n=$(curl -sf -b cookies localhost:8000/api/v1/readings/latest | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["items"]))')
+            [ "$n" -ge 11 ] && break
+            sleep 1
+          done
+          echo "最新値 $n チャネル"
+          [ "$n" -ge 11 ]
+          curl -sf localhost:8000/health | python3 -c 'import json,sys;c=json.load(sys.stdin)["counts"];print(c);assert c["clock_skew"]==0 and c["schema_invalid"]==0'
+          curl -sf -b cookies -o /dev/null localhost:8000/
+      - name: ログ
+        if: always()
+        run: docker compose logs --tail 50
+      - name: 止める
+        if: always()
+        run: docker compose down -v
+
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ExecStart の実行ファイルの代わり（verify は実行ファイルがあるかを見る）
+        run: sudo install -D -m 755 /dev/null /opt/app04/.venv/bin/app04
+      - name: systemd のユニットの検査
+        run: systemd-analyze verify deploy/systemd/app04.service
+      - name: 守りの設定の評価（参考）
+        run: systemd-analyze security --offline=true deploy/systemd/app04.service | tail -1
+
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      IOTSPEC_MQTT_URL: mqtt://localhost:1883
+      IOTSPEC_MQTT_PASSWORD: ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Chromium（Playwright）
+        run: uv run playwright install --with-deps chromium
+      - name: Mosquitto（共通仕様の設定・ACL・パスワード）
+        run: make mosquitto
+      - name: 画面の E2E
+        run: uv run pytest -m e2e -v --tracing retain-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: |
+            var/e2e/
+            test-results/
+
   contract:
     runs-on: ubuntu-latest
     env:
@@ -96,3 +181,28 @@ jobs:
         with:
           name: contract-junit
           path: contract-app-01.xml
+
+  perf:
+    # 実時間で10分ほどかかり、値は実行する機械で変わるので、手で回すときだけ動かす
+    if: github.event_name == 'workflow_dispatch' && inputs.perf
+    runs-on: ubuntu-latest
+    env:
+      IOTSPEC_MQTT_URL: mqtt://localhost:1883
+      IOTSPEC_MQTT_PASSWORD: ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Mosquitto（共通仕様の設定・ACL・パスワード）
+        run: make mosquitto
+      - name: 性能試験（NFR-01〜03）
+        run: uv run pytest -m perf -v -s
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-results
+          path: var/perf/results.json

@@ -1,6 +1,6 @@
 [project]
 name = "envmgr"
-version = "0.5.0"
+version = "0.9.0"
 description = "作品04（app-01）：スマート環境管理・自動化システム（Python × Raspberry Pi）"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -45,6 +45,8 @@ dev = [
     "types-pyserial>=3.5",
     "time-machine>=2.15",
     "hypothesis>=6.112",
+    "playwright>=1.49",
+    "pytest-playwright>=0.6",
 ]
 
 [tool.uv.sources]
@@ -97,9 +99,11 @@ init_typed = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "--strict-markers -m 'not mqtt'"
+addopts = "--strict-markers -m 'not mqtt and not perf and not e2e'"
 markers = [
     "mqtt: Mosquitto が要る結合テスト（docker compose up -d mosquitto が前提）",
+    "perf: 性能試験 NFR-01〜03（Mosquitto が要る。実時間で数分かかる）",
+    "e2e: 画面の E2E（Playwright。Mosquitto が要る）",
 ]
 
 [tool.coverage.run]

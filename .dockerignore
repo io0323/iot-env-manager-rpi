@@ -1,0 +1,15 @@
+# イメージに入れないもの（秘密・手元の状態・キャッシュ）
+.git
+**/.git
+.env
+.venv
+**/.venv
+var
+test-results
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+.coverage
+contract-*.xml
+external/iot-common-spec/deploy/mosquitto/passwd

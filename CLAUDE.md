@@ -27,12 +27,20 @@ IoT ポートフォリオの作品04（Python × Raspberry Pi、可視化・分�
 
 ## コマンド
 - `uv sync` / `git submodule update --init --recursive`（submodule の更新はいつも `--init --recursive`）
-- `uv run app04 serve` / `uv run app04 --contract-scenario` / `uv run app04 db upgrade` / `uv run app04 seed-history` / `uv run app04 report --kind daily --date YYYY-MM-DD`
+- `uv run app04 serve` / `uv run app04 --contract-scenario` / `uv run app04 db upgrade` / `uv run app04 db check` / `uv run app04 seed-history` / `uv run app04 report --kind daily --date YYYY-MM-DD`
+- `uv run python -m envmgr.sim.live sim/scenarios/app04_demo.yaml --site home --duration-s N`：模擬デバイスを今の時刻から流す（OQ-9 の代わり）
 - `uv run ruff check .` / `uv run ruff format --check .` / `uv run mypy`（strict）
-- `uv run pytest`：単体・DB・API（既定）。`-m mqtt`：MQTT 結合（Mosquitto が要る）。`-m perf`・`-m e2e` は P6 から
-- `docker compose up -d mosquitto`：iot-common-spec の deploy/mosquitto の設定と ACL で起動。パスワードは `IOTSPEC_MQTT_PASSWORD`
+- `uv run pytest`：単体・DB・API（既定）。`-m mqtt`：MQTT 結合、`-m e2e`：画面の E2E（Playwright。初回は `uv run playwright install chromium`）、
+  `-m perf`：性能試験 NFR-01〜03（10分ほど。結果は `var/perf/results.json` → `docs/perf-results.md`）。mqtt・e2e・perf は Mosquitto が要り、
+  環境変数 `IOTSPEC_MQTT_URL`・`IOTSPEC_MQTT_PASSWORD` を読む。make では `make test-mqtt` / `make test-e2e` / `make test-perf` / `make coverage`
+- `docker compose up -d mosquitto`（`make mosquitto`）：iot-common-spec の deploy/mosquitto の設定と ACL で起動。パスワードは `IOTSPEC_MQTT_PASSWORD`
+- 手元では 1883 番がほかのプロジェクトに使われているので `MQTT_HOST_PORT=11883` を渡す（例：`MQTT_HOST_PORT=11883 make contract`、
+  pytest には `IOTSPEC_MQTT_URL=mqtt://localhost:11883`）。ほかのプロジェクトのコンテナには触らない
+- デモ：`cp .env.example .env`（秘密を書き換える）→ `make demo-init` → `docker compose up -d`（mosquitto・sim・app04）。
+  デモの app04・sim が動いている間は mqtt・e2e・perf・contract を流さない（同じ app-01 で接続がぶつかる）
+- 配備：`deploy/systemd/app04.service`（CI で `systemd-analyze verify`）。手順は README「Raspberry Pi への導入」
 - `make contract`：Mosquitto を起こし `iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario"` を実行
-  （P4 から `--only` なしで全チェック。詳細設計 第11章）
+  （`--only` なしで全10チェック。詳細設計 第11章）
 - テスト・要件の対応は `docs/test-spec.md`。テストを足したら表も直す
 
 ## 規約

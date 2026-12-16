@@ -38,7 +38,7 @@ Dec 11, 2026 · @io
 
 1つの uvicorn プロセス（1ワーカー）の中に、常駐タスクと定期処理を並べる。DB への書き込みは DbWriter の1本に集め、読み出しは別の接続で行う。時刻はすべて `iotspec.clock.Clock` から取り、テストでは VirtualClock に差し替える。
 
-&#91;embedded content: プロセス内の構成 · 取り込みと要求の経路\]
+*Diagram: 取り込みと要求は別の経路、DB の書き手は1本 (プロセス内の構成 · 取り込みと要求の経路)*
 
 受信は Ingestor を通って DbWriter へ、request/ack だけは RequestTracker へ直接届く。要求・保持・スケジュール・通知の書き込みも DbWriter を通る（図では省略）。
 
@@ -449,6 +449,12 @@ pandas は分析とレポートだけで使い、同期の読み出し専用エ�
 - 送信はチャネルごとに Discord（Webhook、httpx）とメール（aiosmtplib、STARTTLS）。失敗したら 10秒・60秒・300秒で再送し、尽きたら failed を記録して画面に出す
 - 両方 off のときも通知は notifications に記録し、/events で見られる
 
+* 抑制が明けたときに異常が続いていれば、もう一度知らせる（OQ-22 (1)。復旧を送っても抑制は解かない。しきい値の近くで揺れたときに通知が続かないようにするため）
+* event の dedupe\_key は event:{device\_id}:{code}:{対象}。対象は detail の channel（THRESHOLD\_EXCEEDED など）、DEVICE\_OFFLINE・DEVICE\_ONLINE は対象の機器。無ければ省く（OQ-22 (2)）
+* 通知の履歴は `GET /api/v1/notifications`（viewer 以上、カーソル）で参照できる。通知の設定と API トークンは画面とコマンドだけで、API にはしない（OQ-24。トークンでトークンを発行できると、漏れたときの影響が広がる）
+* 文言・送信の上限10秒・CSV の形・レポートの作り直しなどの細部は、リポジトリの open-questions OQ-23 の13項目のとおり（P5 の仮実装を採る）
+* 丸ごと過ぎた window の missed は、起動時だけでなく動作中（OS のスリープなど）にも残す（OQ-19 を P5 で広げた）
+
 ## 10. 設定と運用
 
 設定は pydantic-settings（接頭辞 `APP04_`）で読み、誤りがあれば起動しない。秘密は環境変数か systemd の `LoadCredential`（`$CREDENTIALS_DIRECTORY` を secrets\_dir にする）で渡し、リポジトリに入れない。
@@ -566,3 +572,9 @@ P6 のあと、iot-system-integration の P5 で本物の作品04を結合する
 | OQ-19 | window の途中開始、停止中に過ぎた区間 | 次の開始まで待つ、過ぎた区間は skipped（missed） | 決定（2026-12-13） |
 | OQ-20 | window 終了後の再送 | OQ-13 と同じくやめる | 決定（2026-12-13） |
 | OQ-21 | スケジュール画面の細部 | いまの案 | 決定（2026-12-13） |
+
+| # | 論点 | 推奨 | 状態 |
+| --- | --- | --- | --- |
+| OQ-22 | 30分の通知抑制で再発や別の異常を見落とす | (1) 明けたとき続いていれば知らせる、(2) key に channel と対象の機器を足す | 決定（2026-12-16） |
+| OQ-23 | 分析・レポート・通知の細部13件 | いまの案 | 決定（2026-12-16） |
+| OQ-24 | 通知・設定・トークンの REST API | 通知の履歴の参照だけ足す | 決定（2026-12-16） |

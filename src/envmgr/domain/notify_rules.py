@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from envmgr.constants import NOTIFY_RETRY_S, NOTIFY_SUPPRESS_MIN
 
 __all__ = [
+    "DEVICE_CODES",
     "NOTIFIED_SEVERITIES",
     "PROBLEM_OF",
     "Channel",
@@ -16,6 +17,7 @@ __all__ = [
     "NotificationKind",
     "NotificationStatus",
     "event_key",
+    "event_target",
     "is_suppressed",
     "offline_key",
     "report_key",
@@ -51,8 +53,27 @@ class Message:
     body: str
 
 
-def event_key(device_id: str, code: str) -> str:
-    return f"event:{device_id}:{code}"
+DEVICE_CODES: Final = frozenset({"DEVICE_OFFLINE", "DEVICE_ONLINE"})
+"""gw-01 が配下の機器について出す event。対象の機器は detail.device_id（作品03・gw-01 簡易版）。"""
+
+
+def event_target(
+    code: str, channel: str | None = None, detail: dict[str, Any] | None = None
+) -> str | None:
+    """event の対象（OQ-22 (2)）。DEVICE_OFFLINE・ONLINE は対象の機器、ほかはチャネル。
+
+    チャネルは event の channel（共通仕様 第3章）。無ければ detail の channel（HOST_RESOURCE_HIGH・
+    NORMAL は detail に入れる。第6章）。どちらも無ければ None。
+    """
+    detail = detail or {}
+    value = detail.get("device_id") if code in DEVICE_CODES else channel or detail.get("channel")
+    return value if isinstance(value, str) and value else None
+
+
+def event_key(device_id: str, code: str, target: str | None = None) -> str:
+    """event:{device_id}:{code}:{対象}。対象が無ければ省く。"""
+    key = f"event:{device_id}:{code}"
+    return key if target is None else f"{key}:{target}"
 
 
 def offline_key(device_id: str) -> str:

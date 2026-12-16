@@ -17,3 +17,5 @@ build/
 contract-*.xml
 # 秘密（リポジトリに入れない）
 .env
+# Playwright の失敗時の記録
+/test-results/

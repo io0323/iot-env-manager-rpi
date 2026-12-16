@@ -182,6 +182,26 @@ class EventsOut(BaseModel):
     next_cursor: str | None
 
 
+class NotificationOut(BaseModel):
+    id: int
+    channel: Literal["discord", "email", "none"] = Field(
+        description="none は送り先が設定されていないので記録だけしたもの"
+    )
+    dedupe_key: str
+    kind: Literal["alert", "recovery", "report", "test"]
+    title: str
+    body: str
+    status: Literal["pending", "sent", "failed", "off"]
+    attempts: int = Field(description="送信を試みた回数")
+    created_at: str
+    sent_at: str | None
+
+
+class NotificationsOut(BaseModel):
+    items: list[NotificationOut]
+    next_cursor: str | None
+
+
 # ---------------------------------------------------------------- 入力
 
 
@@ -442,6 +462,40 @@ async def reports(
 async def report(container: ContainerDep, report_id: RowId) -> HTMLResponse:
     """レポートの本体（HTML）。図は /static の plotly.min.js で描く。"""
     return await report_response(container, report_id)
+
+
+@router.get("/notifications")
+async def notifications(
+    container: ContainerDep,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+    limit: Annotated[int, Query(ge=1, le=PAGE_LIMIT_MAX)] = PAGE_LIMIT_MAX,
+) -> NotificationsOut:
+    """通知の履歴（新しい順、送り先ごとに1件。OQ-24）。続きは next_cursor を cursor に渡す。"""
+    found = await container.repository.notifications(
+        before=None if cursor is None else decode_cursor(cursor, int), limit=limit + 1
+    )
+    page = found[:limit]
+    items = [
+        NotificationOut(
+            id=n.id or 0,  # DB から読んだものには必ずある
+            channel=n.channel,
+            dedupe_key=n.dedupe_key,
+            kind=n.kind,
+            title=n.title,
+            body=n.body,
+            status=n.status,
+            attempts=n.attempts,
+            created_at=format_ts(n.created_at),
+            sent_at=_ts(n.sent_at),
+        )
+        for n in page
+    ]
+    return NotificationsOut(
+        items=items,
+        next_cursor=encode_cursor(page[-1].created_at, items[-1].id)
+        if len(found) > limit
+        else None,
+    )
 
 
 @router.get("/events")
