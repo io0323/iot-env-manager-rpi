@@ -39,6 +39,16 @@ def test_db_upgrade_then_token_create(new_db: Path, capsys: pytest.CaptureFixtur
     assert rows == [("ci", "operator", hash_token(token))]
 
 
+def test_db_check(new_db: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """systemd の ExecStartPre：DB を作らず、移行が最新でなければ終了コード 2。"""
+    assert main(["db", "check"]) == EXIT_CONFIG_ERROR
+    assert "いま なし" in capsys.readouterr().err and not new_db.exists()
+    assert main(["db", "upgrade"]) == EXIT_OK
+    capsys.readouterr()
+    assert main(["db", "check"]) == EXIT_OK
+    assert "まで適用済み" in capsys.readouterr().out
+
+
 def test_user_create(
     new_db: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

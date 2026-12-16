@@ -1,0 +1,68 @@
+# 作品04（app-01）の systemd ユニット（詳細設計 第10章、NFR-08）。導入の手順は README の「Raspberry Pi への導入」。
+#
+#   /opt/app04                    リポジトリ（uv sync --no-dev で .venv を作る。app04 ユーザーは読むだけ）
+#   /etc/app04/app04.env          秘密でない設定（APP04_SITE・APP04_MQTT_URL など。任意）
+#   /etc/app04/credentials/       秘密（root だけが読める。LoadCredential で渡す）
+#   /var/lib/app04/               DB・状態・レポート（StateDirectory。app04 ユーザーが書く）
+#
+# 秘密は $CREDENTIALS_DIRECTORY のファイルとして渡り、app04 がそこから読む（環境変数には置かない）。
+# LoadCredential は元のファイルがないと起動しないので、通知の秘密は使う送り先の行だけ有効にする。
+
+[Unit]
+Description=app04 smart environment manager (app-01)
+Documentation=https://github.com/io0323/iot-env-manager-rpi
+Wants=network-online.target
+After=network-online.target mosquitto.service
+
+[Service]
+Type=exec
+User=app04
+Group=app04
+WorkingDirectory=/var/lib/app04
+
+EnvironmentFile=-/etc/app04/app04.env
+Environment=APP04_DB_PATH=/var/lib/app04/app04.db
+Environment=APP04_STATE_DIR=/var/lib/app04/state
+Environment=APP04_DATA_DIR=/var/lib/app04/data
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+
+LoadCredential=APP04_MQTT_PASSWORD:/etc/app04/credentials/APP04_MQTT_PASSWORD
+LoadCredential=APP04_SESSION_SECRET:/etc/app04/credentials/APP04_SESSION_SECRET
+#LoadCredential=APP04_NOTIFY_DISCORD_URL:/etc/app04/credentials/APP04_NOTIFY_DISCORD_URL
+#LoadCredential=APP04_NOTIFY_SMTP_PASSWORD:/etc/app04/credentials/APP04_NOTIFY_SMTP_PASSWORD
+
+# 移行を忘れて版を上げたときは、ここで止まる（終了コード 2。`app04 db upgrade` を実行してから起動し直す）
+ExecStartPre=/opt/app04/.venv/bin/app04 db check
+ExecStart=/opt/app04/.venv/bin/app04 serve --host 0.0.0.0 --port 8000
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+# 終了コード 1（別の app04 が動いている）・2（設定の誤り・未適用の移行）は、直すまで再起動しない
+RestartPreventExitStatus=1 2
+
+StateDirectory=app04
+StateDirectoryMode=0750
+UMask=0027
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

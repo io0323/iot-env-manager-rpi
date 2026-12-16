@@ -81,6 +81,17 @@ jobs:
         if: failure()
         run: docker compose logs mosquitto
 
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ExecStart の実行ファイルの代わり（verify は実行ファイルがあるかを見る）
+        run: sudo install -D -m 755 /dev/null /opt/app04/.venv/bin/app04
+      - name: systemd のユニットの検査
+        run: systemd-analyze verify deploy/systemd/app04.service
+      - name: 守りの設定の評価（参考）
+        run: systemd-analyze security --offline=true deploy/systemd/app04.service | tail -1
+
   e2e:
     runs-on: ubuntu-latest
     env:
