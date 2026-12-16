@@ -331,6 +331,7 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 |---|---|---|
 | test_analytics.py | /stats の超過時間と比較、CSV（BOM、日本時間、ストリーミング、ファイル名）、/analytics の表示と入力の誤り | 詳細 第8章・第9章、FR-05 |
 | test_reports.py | 一覧（ページ送り）と本体、ログインが要る、ファイルがなければ 404 | 詳細 第8章・第9章、FR-10・11 |
+| test_reports.py::test_notifications_api・test_there_is_no_api_for_settings_or_tokens | 通知の履歴の API（viewer 以上、新しい順、カーソル、上限100件）。設定とトークンの API はない | 詳細 第9章「通知」、FR-09、OQ-24 |
 | test_settings.py（設定） | admin だけ、CSRF、秘密を出さない、しきい値の表示、テスト送信 | 詳細 第8章「認証と権限」 |
 | test_settings.py（トークン） | 平文は発行の応答に一度だけ（no-store、ログにも出さない）、発行したら使える、失効したら使えない | 詳細 第8章「認証と権限」 |
 | test_settings.py（通知の履歴） | 送り先が落ちていても /events に再送待ち・failed が出る、ページ送り | 詳細 第9章「通知」、D4 |
