@@ -97,9 +97,11 @@ init_typed = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "--strict-markers -m 'not mqtt'"
+addopts = "--strict-markers -m 'not mqtt and not perf and not e2e'"
 markers = [
     "mqtt: Mosquitto が要る結合テスト（docker compose up -d mosquitto が前提）",
+    "perf: 性能試験 NFR-01〜03（Mosquitto が要る。実時間で数分かかる）",
+    "e2e: 画面の E2E（Playwright。Mosquitto が要る）",
 ]
 
 [tool.coverage.run]
