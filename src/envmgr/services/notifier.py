@@ -21,6 +21,7 @@ from envmgr import texts
 from envmgr.constants import (
     NOTIFY_CHECK_INTERVAL_S,
     NOTIFY_OFFLINE_AFTER_S,
+    NOTIFY_SUPPRESS_MIN,
 )
 from envmgr.domain.notify_rules import (
     NOTIFIED_SEVERITIES,
@@ -28,6 +29,7 @@ from envmgr.domain.notify_rules import (
     Channel,
     Message,
     event_key,
+    event_target,
     is_suppressed,
     offline_key,
     report_key,
@@ -99,6 +101,8 @@ class Notifier:
         self._zone = timezone
         self._senders: dict[Channel, Sender] = {s.channel: s for s in senders}
         self._alerts: dict[str, _Alert] = {}
+        self._held: dict[str, tuple[str, str]] = {}
+        """抑制した event の異常（dedupe_key → 題名と本文）。明けたときに続いていれば知らせる。"""
         self._waiting: list[_Delivery] = []
         """送り終えていないもの（作った順）。"""
         self._saves: set[asyncio.Task[None]] = set()
@@ -115,19 +119,20 @@ class Notifier:
 
     def on_event(self, event: EventRecord) -> None:
         """warning 以上の event と、その復旧。"""
+        target = event_target(event.code, event.channel, event.detail)
         problem = PROBLEM_OF.get(event.code)
         if problem is not None:
             title, body = texts.recovered_event(event, self._zone)
-            self._recover(event_key(event.device_id, problem), title, body)
+            self._recover(event_key(event.device_id, problem, target), title, body)
             return
         if event.severity not in NOTIFIED_SEVERITIES:
             return
         if self._registry.status(event.device_id) == "unknown":
             return  # gw-01 の offline の通知にまとめる
-        key = event_key(event.device_id, event.code)
+        key = event_key(event.device_id, event.code, target)
         if event.code == UPSTREAM_LOST and self._is_open(key):
             return  # 次の UPSTREAM_RESTORED までを1回の断とする（共通仕様 #54）
-        self._raise(key, *texts.event_alert(event, self._zone))
+        self._raise(key, *texts.event_alert(event, self._zone), hold=True)
 
     def on_request_finished(self, record: RequestRecord) -> None:
         if record.status == "failed":
@@ -175,15 +180,38 @@ class Notifier:
         alert = self._alerts.get(key)
         return alert is not None and alert.open
 
-    def _raise(self, key: str, title: str, body: str) -> None:
+    def _raise(self, key: str, title: str, body: str, *, hold: bool = False) -> None:
+        """異常を知らせる。同じ dedupe_key は30分抑制する。
+
+        hold：抑制したとき、元の通知の復旧のあとの異常（元の通知が開いていない）なら覚えておき、
+        抑制が明けたときにまだ復旧していなければ知らせる（OQ-22 (1)）。元の通知が開いている間の
+        繰り返しは、知らせ済みの異常の続きなので覚えない。
+        """
         now, last = self._clock.now(), self._alerts.get(key)
         if last is not None and is_suppressed(last.at, now):
             logger.debug("通知を抑制した: %s", key)
+            if hold and not last.open:
+                self._held[key] = (title, body)
             return
+        self._held.pop(key, None)
         self._alerts[key] = _Alert(now, self._emit(Message("alert", key, title, body)))
+
+    def _release_held(self, now: datetime) -> datetime | None:
+        """抑制が明けた異常を知らせ、まだ抑制中のものの明ける時刻のうち最も早いものを返す。"""
+        next_at: datetime | None = None
+        for key, (title, body) in list(self._held.items()):
+            last = self._alerts[key]
+            if is_suppressed(last.at, now):
+                due = last.at + timedelta(minutes=NOTIFY_SUPPRESS_MIN)
+                if due > now:
+                    next_at = due if next_at is None else min(next_at, due)
+                continue
+            self._raise(key, title, body)
+        return next_at
 
     def _recover(self, key: str, title: str, body: str) -> None:
         """元の通知を送った（送っている途中も含む）送り先にだけ、復旧を知らせる。"""
+        self._held.pop(key, None)  # 抑制している間に復旧した異常は知らせない
         alert = self._alerts.get(key)
         if alert is None or not alert.open:
             return
@@ -255,6 +283,9 @@ class Notifier:
         """機器の状態を見て、送るべき通知を送り、次に見るべき時刻を返す。"""
         self._check_devices(now)
         next_at = now + timedelta(seconds=NOTIFY_CHECK_INTERVAL_S)
+        held_at = self._release_held(now)
+        if held_at is not None:
+            next_at = min(next_at, held_at)
         for delivery in list(self._waiting):
             if delivery.sending or not delivery.registered:
                 continue  # 終わったら起こされる

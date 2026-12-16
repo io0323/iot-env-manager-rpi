@@ -300,6 +300,8 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 | test_thresholds.py | しきい値の YAML：片方だけでもよい、形の誤りは項目の名前付きで断る。超過時間を数える粒度の境界（90日） | 詳細 第9章「分析」・第10章 |
 | test_reports.py | レポートの期間：日本時間の0時、週は月曜から、作るのは翌朝6:00ちょうどから、直近7日分 | 詳細 第9章「レポート」、NFR-06 |
 | test_notifier.py（event） | warning 以上だけ、復旧コードの対、30分の抑制の境界、送った異常の復旧だけ、UPSTREAM_LOST は1回の断で1件 | 詳細 第9章「通知」、共通 #54 |
+| test_notifier.py::test_recurrence_is_notified_when_the_suppression_ends・test_recurrence_that_recovered_while_suppressed_is_not_notified・test_repeats_of_a_notified_problem_are_not_notified_again | 復旧のあと30分以内の再発は、抑制が明けたときに続いていればもう一度知らせる。抑制中に復旧したもの、知らせ済みの異常の繰り返しは知らせない | 詳細 第9章「通知」、OQ-22 (1) |
+| test_notifier.py::test_event_target・test_each_channel_is_a_separate_notification・test_each_device_offline_from_the_gateway_is_separate | dedupe_key に対象を足す：temp_air と soil のしきい値超過、gw-01 が出す別々の機器の DEVICE_OFFLINE は別の通知 | 詳細 第9章「通知」、OQ-22 (2) |
 | test_notifier.py（offline） | 5分続いたら1件（接続し直しても数え直さない）、5分未満は出さない、online で復旧。不明の機器は出さず gw-01 の1件にまとめる | 詳細 第9章「通知」、FR-08 |
 | test_notifier.py（要求・保持・DB・レポート） | failed と保持の異常終了は1件にまとめる、rejected・解除は出さない。DB に書けないときは記録できなくても送る | 詳細 第9章「通知」 |
 | test_notifier.py（送信） | 10・60・300秒で再送し、尽きたら failed。復旧は異常が届いてから。送り先ごとに独立。送り先がなければ記録だけ。例外の文言の URL をログに出さない | 詳細 第9章「通知」、D4 |
