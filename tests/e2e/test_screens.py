@@ -112,6 +112,16 @@ def test_csv_download(operator: Page) -> None:
     assert header.split(",")[0] == "ts" and "mcu-cpp-01" in first
 
 
+def test_daily_and_weekly_reports(operator: Page) -> None:
+    """起動のときに作った直近7日分のレポートを、一覧から開ける（FR-10・11）。"""
+    operator.goto("/reports")
+    expect(operator.get_by_role("link", name=re.compile("^週次レポート")).first).to_be_visible()
+    operator.get_by_role("link", name=re.compile("^日次レポート")).first.click()
+    expect(operator.get_by_role("heading", name=re.compile("^日次レポート"))).to_be_visible()
+    expect(operator.locator("figure .main-svg").first).to_be_visible()
+    screenshot(operator, "report")
+
+
 def test_phone_width(operator: Page) -> None:
     """幅360px で横にはみ出さない（NFR-10）。"""
     operator.set_viewport_size(PHONE)
