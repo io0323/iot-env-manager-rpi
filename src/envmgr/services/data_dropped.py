@@ -2,7 +2,7 @@
 
 DbWriter の待ち行列があふれて捨てた件数を、60秒ごとに（Maintenance が呼ぶ）まとめて1件の event で
 知らせる。捨てていない間は出さない。
-detail は作品03 v0.9.6 と同じ形（共通仕様には定めがない。OQ-11）。
+detail は {source, count}。count は source ごとの、前回知らせてからの増分（v0.2.9 #66・#69）。
 """
 
 from __future__ import annotations
@@ -15,13 +15,13 @@ import aiomqtt
 from iotspec.constants import KIND_EVENT
 
 from envmgr.adapters.mqtt.link import NotConnectedError
+from envmgr.constants import DATA_DROPPED
 from envmgr.services.writer import DbWriter
 
-__all__ = ["DATA_DROPPED", "DataDropReporter", "EventLink"]
+__all__ = ["DataDropReporter", "EventLink"]
 
 logger = logging.getLogger(__name__)
 
-DATA_DROPPED: Final = "DATA_DROPPED"
 SOURCE: Final = "db_writer"
 
 

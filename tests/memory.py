@@ -14,6 +14,7 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from envmgr.constants import DATA_DROPPED
 from envmgr.domain.access import Identity, Role
 from envmgr.domain.holds import EndReason, HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
@@ -29,6 +30,7 @@ from envmgr.services.records import (
     ClockSkewRecord,
     DbStatus,
     DeviceRecord,
+    DroppedTotal,
     EventRecord,
     HoldRecord,
     NotificationRecord,
@@ -233,6 +235,23 @@ class MemoryRepository:
             and start <= e.ts < end
             and device_id in (None, e.device_id)
         )
+
+    async def dropped_totals(
+        self, start: datetime, end: datetime, device_id: str | None = None
+    ) -> list[DroppedTotal]:
+        totals: dict[tuple[str, str], DroppedTotal] = {}
+        for e in self.event_rows.values():
+            source, count = (e.detail or {}).get("source"), (e.detail or {}).get("count")
+            if e.code != DATA_DROPPED or not start <= e.ts < end:
+                continue
+            if device_id not in (None, e.device_id):
+                continue
+            if not isinstance(source, str) or not isinstance(count, int):
+                continue
+            key = (e.device_id, source)
+            old = totals.get(key, DroppedTotal(*key, 0, e.ts))
+            totals[key] = DroppedTotal(*key, old.count + count, max(old.last_at, e.ts))
+        return [totals[key] for key in sorted(totals)]
 
     async def request(self, request_id: str) -> RequestRecord | None:
         return self.requests_by_id.get(request_id)

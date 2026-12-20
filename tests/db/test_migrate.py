@@ -86,6 +86,31 @@ def test_downgrade_removes_every_table(tmp_path: Path) -> None:
         check_migrated(path)
 
 
+def test_existing_requests_have_no_limits_after_the_upgrade(tmp_path: Path) -> None:
+    """v0.9.0（0004）の DB を上げても要求は残り、limited・applied は NULL（分からない）。"""
+    path = tmp_path / "app04.db"
+    upgrade(path)
+    engine = create_engine(database_url(path, driver="pysqlite"))
+    config = migrate._config()
+    with engine.connect() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0004")
+        conn.commit()
+        conn.execute(
+            text(
+                "INSERT INTO requests (request_id, origin, kind, target, op, status, attempts,"
+                " created_at, created_by)"
+                " VALUES ('r1', 'manual', 'manual', 'mcu-cpp-01', 'release', 'done', 1, 0, 'io')"
+            )
+        )
+        conn.commit()
+    engine.dispose()
+    assert upgrade(path) == head_revision()
+    with sqlite3.connect(path) as db:
+        rows = db.execute("SELECT request_id, status, limited, applied FROM requests").fetchall()
+    assert rows == [("r1", "done", None, None)]
+
+
 def test_missing_db_is_pending_and_not_created(tmp_path: Path) -> None:
     path = tmp_path / "none.db"
     assert current_revision(path) is None

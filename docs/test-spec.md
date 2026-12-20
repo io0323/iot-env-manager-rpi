@@ -1,13 +1,13 @@
 # テスト仕様：テストと要件・仕様の対応
 
-作品04（app-01）のテストが、どの要件（要件定義書 第2・3章の FR・NFR）・詳細設計・共通仕様（iot-common-spec v0.2.8）を
+作品04（app-01）のテストが、どの要件（要件定義書 第2・3章の FR・NFR）・詳細設計・共通仕様（iot-common-spec v0.2.9）を
 確かめているかの対応表。テストを足したら、この表も直す。
 
 | 記号 | 意味 |
 |---|---|
 | 要件 | `docs/design/01-requirements-basic-design.md` の FR・NFR |
 | 詳細 | `docs/design/02-detailed-design.md` の章 |
-| 共通 | iot-common-spec v0.2.8 の `docs/spec.md` の章・open-questions の番号 |
+| 共通 | iot-common-spec v0.2.9 の `docs/spec.md` の章・open-questions の番号 |
 
 ## 実行のしかた
 
@@ -224,7 +224,7 @@ RequestTracker・HoldManager は VirtualClock と偽の MqttLink（`tests/helper
 | test_pages.py::test_hold_and_release・test_hold_until_a_local_time・test_form_errors_are_shown_in_place | 残り時間、解除、指定時刻（Asia/Tokyo）、入力の誤り | 詳細 第6章 |
 | test_pages.py::test_buttons_are_disabled_when_it_cannot_work・test_viewer_cannot_operate・test_stopping_is_explained | offline・不明・切断・権限なし・停止中 | 詳細 第8章 |
 | test_pages.py::test_approval | 承認ボタンは EMERGENCY のときだけ。「解除しました」「条件が回復していません」 | 詳細 第6章、D8 |
-| test_pages.py::test_events_group_outages・test_events_are_paged | UPSTREAM_LOST から RESTORED までを1回の断にまとめる。CLOCK_SKEW の detail は生の JSON | 詳細 第8章、共通 #54、OQ-4 |
+| test_pages.py::test_events_group_outages・test_events_are_paged | UPSTREAM_LOST から RESTORED までを1回の断にまとめる。カーソルで続きを出す | 詳細 第8章、共通 #54、OQ-4 |
 | test_pages.py::test_chart_data・test_chart_resolution_and_range | 粒度、線の切れ目、故障の点、期間の指定 | 詳細 第8章、FR-04 |
 
 ### MQTT 結合（tests/integration、`-m mqtt`）
@@ -347,7 +347,6 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 
 | テスト | 確かめること | 根拠 |
 |---|---|---|
-| test_sim_live.py | デモ・性能試験用の模擬デバイス（`python -m envmgr.sim.live`）：シナリオの開始時刻・site・長さを今に合わせる、読めないシナリオは終了コード 2、ブローカーにつながらなければ 1 | 詳細 第11章、FR-13 |
 | test_cli.py::test_db_check | `app04 db check`（systemd の ExecStartPre）：DB を作らず、移行が最新でなければ終了コード 2 | 詳細 第10章、NFR-08 |
 
 ### MQTT 結合（tests/integration、`-m mqtt`）
@@ -359,7 +358,7 @@ P1 の5チェックに `retransmission`・`ack_tracking`・`lease_renewal` を�
 
 ### E2E（tests/e2e、`-m e2e`、Playwright・Chromium）
 
-app04 を別のプロセスで起動し（30日分の過去データ、`envmgr.sim.live` の模擬デバイス）、ブラウザで操作する。
+app04 を別のプロセスで起動し（30日分の過去データ、`iotspec-sim run --start now` の模擬デバイス）、ブラウザで操作する。
 `E2E_SCREENSHOT_DIR=docs/images` で README の画面写真を撮り直せる。
 
 | テスト | 確かめること | 根拠 |
@@ -394,6 +393,22 @@ app04 を別のプロセスで起動し（30日分の過去データ、`envmgr.s
 | demo | `.env` を作って `make demo-init` → `docker compose up -d` で、ブローカー・模擬デバイス・app04 が立ち上がり、ログイン・最新値11チャネル・時刻ずれ0 | 受け入れ基準3、詳細 第11章 |
 | systemd | `systemd-analyze verify deploy/systemd/app04.service` | NFR-08、詳細 第10章 |
 
+## P7（v0.9.1、共通仕様 v0.2.9 への追随）
+
+| テスト | 確かめること | 根拠 |
+|---|---|---|
+| test_notifier.py::test_clock_skew_is_separate_for_each_device・test_event_target | CLOCK_SKEW は対象の機器ごとに知らせ、同じ機器の繰り返しは抑制する。本文にずれた機器・元の時刻・受信時刻との差 | 共通 #66、OQ-4 |
+| test_pages.py::test_event_details_of_the_gateway | /events とダッシュボードに、CLOCK_SKEW のずれた機器と元の時刻、DEVICE_OFFLINE・ONLINE の対象の機器。形の違う古い行は生の JSON | 共通 #66、OQ-4・25 |
+| test_repository.py::test_dropped_counts_are_summed_by_source（SQLite とインメモリ） | DATA_DROPPED の count を発行元と source ごとに足す（上書きしない）。未知の source、期間の外、形の違う古い行 | 共通 #69、OQ-11 |
+| test_pages.py::test_dropped_data_is_shown_by_source | 「少なくとも N 件」と出す。知らない source は名前のまま | 共通 #69、OQ-11 |
+| test_data_dropped.py::test_event_is_schema_valid | 作品04が出す DATA_DROPPED（db_writer）が v0.2.9 の必須の形に合う | 共通 #66 |
+| test_texts.py::test_limited_is_not_a_failure | limited の文言（%、知らない項目、applied なし、false、無い） | 詳細 第6章、共通 #67、OQ-12・26 |
+| test_requests.py::test_limits_of_done_are_kept・test_holds.py::test_limited_follows_the_last_done | limited・applied を残す。保持は続き、最後の done の値に従う | 共通 #67 |
+| test_migrate.py::test_existing_requests_have_no_limits_after_the_upgrade・test_repository.py::test_request_round_trip_and_progress | 移行 0005：前からある要求は NULL のまま残る | 詳細 第5章 |
+| test_operations_api.py::test_limited_result・test_pages.py::test_limited_is_shown_but_not_as_a_failure | API・要求の経過・直近の要求・保持のカード | 共通 #67、OQ-12 |
+| test_mqtt_requests.py::test_limited_comes_back_from_the_device | mcu-cpp-01 の代役が丸めた結果が、gw-01 簡易版の request/ack を通って届く（`-m mqtt`） | 共通 #67 |
+| test_mqtt_storage.py::test_simulated_devices_reach_db_and_api | `iotspec-sim run --start now` で流した電文が、時刻ずれと判定されない（`-m mqtt`。CI の demo も同じことを見る） | 共通 #68、OQ-9 |
+
 ## 要件との対応（FR-01〜13・NFR-01〜10）
 
 結合は MQTT 結合（`-m mqtt`）・E2E（`-m e2e`）・契約（`make contract`）・性能（`-m perf`）を指す。
@@ -412,7 +427,7 @@ app04 を別のプロセスで起動し（30日分の過去データ、`envmgr.s
 | FR-10 日次レポート | test_reports.py（単体・DB） | e2e test_daily_and_weekly_reports |
 | FR-11 週次レポート | test_reports.py（週次） | e2e test_daily_and_weekly_reports |
 | FR-12 認証 | test_auth.py（セッション、CSRF、権限）、test_login.py（ロック）、test_settings.py（トークン） | e2e test_login_is_required_and_wrong_passwords_are_refused、perf・e2e の API はトークンで呼ぶ |
-| FR-13 デバイスシミュレータ | test_seed_history.py、test_sim_live.py | test_mqtt_storage.py::test_simulated_devices_reach_db_and_api、e2e・perf・demo の模擬デバイス |
+| FR-13 デバイスシミュレータ | test_seed_history.py | test_mqtt_storage.py::test_simulated_devices_reach_db_and_api、e2e・perf・demo の模擬デバイス |
 | NFR-01 応答性 | — | perf test_nfr01_response.py（3件） |
 | NFR-02 取り込み性能 | test_writer.py（DB、1秒単位のバッチ） | perf test_200_messages_per_second_for_5_minutes |
 | NFR-03 ストレージ | test_maintenance.py | perf test_two_years_fit_in_2gb |

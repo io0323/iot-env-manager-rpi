@@ -4,6 +4,7 @@
 {% if o.device_status != "online" %}<p><span class="mark {{ o.device_status }}">{{ texts.DEVICE_STATUS[o.device_status] }}</span></p>{% endif %}
 {% if o.hold %}
 <p><span class="mark accepted">保持中</span> {{ "%g" | format(o.hold.level / 10) }}%、残り {{ (o.hold.until - now) | duration }}（{{ local(o.hold.until) }} まで）</p>
+{% if o.hold_limited %}<p class="sub">{{ texts.result_text(o.hold_limited) }}</p>{% endif %}
 {% endif %}
 <div class="buttons">
   {% for action, label in [("once", "単発"), ("hold", "保持"), ("release", "解除")] %}

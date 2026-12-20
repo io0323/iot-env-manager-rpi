@@ -118,8 +118,10 @@ class Rig:
         assert result.accepted, result
         await self.tracker.settle()
 
-    async def ack(self, request_id: str, status: str, reason: str | None = None) -> None:
-        payload = {"request_id": request_id, "status": status, "reason": reason}
+    async def ack(
+        self, request_id: str, status: str, reason: str | None = None, **limits: Any
+    ) -> None:
+        payload = {"request_id": request_id, "status": status, "reason": reason, **limits}
         if status in ("accepted", "done"):
             payload["cmd_id"] = CMD_ID
         await self.receive("gw-01", "request/ack", payload)
@@ -167,6 +169,23 @@ async def test_accepted_then_done(rig: Rig) -> None:
     assert (row.status, row.cmd_id, row.finished_at) == ("done", CMD_ID, at(31))
     await rig.run_for(60)
     assert rig.row(request_id) == row and rig.next is None
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"limited": True, "applied": {"level": 800}},
+        {"limited": False, "applied": {"level": 300}},
+        {},
+    ],
+)
+async def test_limits_of_done_are_kept(rig: Rig, limits: dict[str, Any]) -> None:
+    """done の limited・applied を残す。無ければ None（分からない）。失敗にはしない（#67）。"""
+    request_id = await rig.submit()
+    await rig.ack(request_id, "done", **limits)
+    row = rig.row(request_id)
+    assert row.status == "done"
+    assert (row.limited, row.applied) == (limits.get("limited"), limits.get("applied"))
 
 
 async def test_resend_keeps_the_id_and_payload(rig: Rig) -> None:

@@ -186,8 +186,10 @@ class Gateway:
         actuators = [{"id": actuator_id, "level": level, "owner": owner}]
         await self.receive("mcu-cpp-01", "telemetry", {"readings": [], "actuators": actuators})
 
-    async def ack(self, request_id: str, status: str, reason: str | None = None) -> None:
-        payload = {"request_id": request_id, "status": status, "reason": reason}
+    async def ack(
+        self, request_id: str, status: str, reason: str | None = None, **limits: Any
+    ) -> None:
+        payload = {"request_id": request_id, "status": status, "reason": reason, **limits}
         if status in ("accepted", "done"):
             payload["cmd_id"] = "01JD3R0A000000000000000000"
         await self.receive("gw-01", "request/ack", payload)

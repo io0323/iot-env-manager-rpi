@@ -46,6 +46,8 @@ class _Active:
     hold: HoldRecord
     renewals: int = 0
     """最後に送った更新の番号（最初の request は 0）。"""
+    done: RequestRecord | None = None
+    """done になった request のうち、最後に作ったもの。"""
 
 
 def _ignore(hold: HoldRecord) -> None:
@@ -89,6 +91,12 @@ class HoldManager:
             if (entry.hold.target, entry.hold.actuator_id) == (target, actuator_id):
                 return entry.hold
         return None
+
+    def limited(self, hold_id: int) -> RequestRecord | None:
+        """最後に done になった request が安全制約で丸められていれば、それ（v0.2.9 #67）。"""
+        entry = self._active.get(hold_id)
+        done = None if entry is None else entry.done
+        return done if done is not None and done.limited else None
 
     # ------------------------------------------------------------ 操作
 
@@ -199,9 +207,15 @@ class HoldManager:
 
     def _on_request_finished(self, record: RequestRecord) -> None:
         """保持の request が rejected・failed で終わったら、その保持を終える。"""
-        if record.hold_id is None or record.op != "set_actuator" or record.status == "done":
+        if record.hold_id is None or record.op != "set_actuator":
             return
-        if record.hold_id in self._active:
+        entry = self._active.get(record.hold_id)
+        if entry is None:
+            return
+        if record.status == "done":
+            if entry.done is None or record.created_at >= entry.done.created_at:
+                entry.done = record
+        else:
             reason: EndReason = "rejected" if record.status == "rejected" else "failed"
             self._end(record.hold_id, reason, self._clock.now())
 

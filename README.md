@@ -4,7 +4,7 @@ IoT ポートフォリオの作品04（device_id `app-01`）：スマート環�
 
 作品01〜03 のデータを MQTT で取り込み、保存・表示・分析します。人の操作とスケジュールは作品03（gw-01）への
 request として送ります。アクチュエーターは直接動かしません（cmd は出しません）。
-通信・データの共通仕様は [iot-common-spec](https://github.com/io0323/iot-common-spec) v0.2.8 です（submodule `external/iot-common-spec`）。
+通信・データの共通仕様は [iot-common-spec](https://github.com/io0323/iot-common-spec) v0.2.9 です（submodule `external/iot-common-spec`）。
 
 - 書類：[要件定義・基本設計](docs/design/01-requirements-basic-design.md)、[詳細設計](docs/design/02-detailed-design.md)、
   [テスト仕様](docs/test-spec.md)、[性能試験の結果](docs/perf-results.md)、[未決事項](docs/open-questions.md)、[変更履歴](CHANGELOG.md)
@@ -115,7 +115,7 @@ uv run app04 user create --role admin --name io
 uv run app04 serve
 
 # 別の端末で模擬デバイスを今の時刻から流す（IOTSPEC_MQTT_URL・IOTSPEC_MQTT_PASSWORD を読む）
-uv run python -m envmgr.sim.live sim/scenarios/app04_demo.yaml --site home --duration-s 3600
+uv run iotspec-sim run sim/scenarios/app04_demo.yaml --speed 1 --start now
 ```
 
 `seed-history` は実際に受けた値を上書きしません。
@@ -315,9 +315,7 @@ make contract                        # 契約テスト iotspec-contract --role a
 
 | 待っているもの | 番号 | 内容 |
 |---|---|---|
-| 共通仕様 v0.2.9 | OQ-4・OQ-11 | 作品03の CLOCK_SKEW と DATA_DROPPED の detail の形。今は detail の項目に頼らない |
-| 共通仕様 v0.2.9 | OQ-9 | `iotspec-sim run --start now`。それまではシナリオの開始時刻を今に置き換える `envmgr.sim.live` を使う |
-| 共通仕様 v0.2.9 | OQ-12 | done が limited のときの表示。今は「実行しました」と出し、実際の出力は出力カードに出す |
+| io の確認 | OQ-26 | limited の done に applied が無いときの文言（仮の文言で実装） |
 | 実機フェーズ | OQ-2 | 週次レポートの PDF（WeasyPrint など）を Raspberry Pi で試す |
 | 実機フェーズ | OQ-3 | 画面の SSE。Raspberry Pi の負荷を見て決める |
 
@@ -330,6 +328,7 @@ make contract                        # 契約テスト iotspec-contract --role a
 | P3 | v0.3.0 | 要求・保持・画面・認証 | 完了 |
 | P4 | v0.4.0 | スケジュール、契約の全チェック | 完了 |
 | P5 | v0.5.0 | 分析・レポート・通知 | 完了 |
-| P6 | v0.9.0 | 品質ゲート（性能・E2E・systemd・デモ）と書類 | PR 中 |
+| P6 | v0.9.0 | 品質ゲート（性能・E2E・systemd・デモ）と書類 | 完了 |
+| P7 | v0.9.1 | 共通仕様 v0.2.9 への追随（event の detail、limited・applied、`--start now`） | PR 中 |
 
 4作品の結合（iot-system-integration の P5）と実機フェーズを経て v1.0.0 とします。

@@ -2,7 +2,7 @@
 
 Dec 11, 2026 · @io
 
-作品04（app-01、リポジトリ io0323/iot-env-manager-rpi）の詳細設計。共通仕様 v0.2.8 と「作品04 要件定義・基本設計書」（第0章を優先）を正とし、実装に必要な形・値・時刻をここで決める。
+作品04（app-01、リポジトリ io0323/iot-env-manager-rpi）の詳細設計。共通仕様 v0.2.9 と「作品04 要件定義・基本設計書」（第0章を優先）を正とし、実装に必要な形・値・時刻をここで決める。
 
 ## 1. 決定事項と前提
 
@@ -29,7 +29,7 @@ Dec 11, 2026 · @io
 
 ### 依存と版
 
-- Python 3.12、uv。共通仕様は submodule `external/iot-common-spec`（v0.2.8 に固定）を `iotspec` として path 依存で取り込み、Schema の検証・重複排除・品質判定・`schedule_request_id`・エンベロープを使う（同じ規則を作り直さない）
+- Python 3.12、uv。共通仕様は submodule `external/iot-common-spec`（v0.2.9 に固定）を `iotspec` として path 依存で取り込み、Schema の検証・重複排除・品質判定・`schedule_request_id`・エンベロープを使う（同じ規則を作り直さない）
 - FastAPI、uvicorn（1ワーカー）、SQLAlchemy 2（async、aiosqlite）、Alembic、aiomqtt、APScheduler 3.x（CronTrigger と定期処理）、pandas、Plotly、Jinja2、htmx、pydantic-settings、argon2-cffi、httpx、aiosmtplib
 - テスト：pytest、pytest-asyncio、time-machine、respx、aiosmtpd、Playwright（P6）。品質：ruff、mypy（strict）、pytest-cov
 - 版はフェーズのタグと同じ値を pyproject.toml に書く（P1 = 0.1.0 … P5 = 0.5.0、P6 = 0.9.0）。作業中のブランチは `0.x.0.dev1`（共通仕様 #50 と同じ）
@@ -216,7 +216,7 @@ SQLite（WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`auto_vacuum=INCREME
 - 計測値以外の書き込み（要求・保持・スケジュール・通知）は `DbWriter.submit(op)` で同じタスクに直列に入れ、結果を Future で返す。SQLite の書き手を1つに保つ
 - 書き込みに失敗したらバッチ単位で3回まで再試行し、続けて失敗したら通知する
 
-* 捨てたら app-01 名義の event DATA\_DROPPED（warning、detail は作品03 v0.9.6 と同じ形の {source: "db\_writer", count: 前回の通知から捨てた件数}）を60秒ごとにまとめて1件出す。捨てていない間は出さない。切断中に捨てた分は再接続後に出す。停止時は state(offline) の前に未通知の分を出す（共通仕様 第6章、OQ-6。detail の形は OQ-11）
+* 捨てたら app-01 名義の event DATA\_DROPPED（warning、detail は {source: "db\_writer", count: 前回の通知から捨てた件数}）を60秒ごとにまとめて1件出す。捨てていない間は出さない。切断中に捨てた分は再接続後に出す。停止時は state(offline) の前に未通知の分を出す（共通仕様 第6章、OQ-6。detail の形は v0.2.9 #66・#69、OQ-11）
 
 ### 集約と保持
 
@@ -256,7 +256,7 @@ SQLite（WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`auto_vacuum=INCREME
 
 | 結果 | 表示 |
 | --- | --- |
-| done | 「実行しました」。limited なら「安全制約により {applied} で実行」（失敗扱いにしない）。request/ack に limited・applied が入るまでは表示しない（OQ-12、v0.2.9 の候補） |
+| done | 「実行しました」。limited なら「安全制約により {applied} で実行」（失敗扱いにしない）。request/ack の done に limited: true があれば表示し、applied（例 {level: 800}）を画面の単位で出す。無ければ「丸められたかは分からない」として「実行しました」（v0.2.9 #67、OQ-12。v0.9.1） |
 | rejected | 理由を日本語で（例：target\_offline →「機器が offline です」、lower\_priority →「より優先度の高い制御中です」） |
 | failed | 「実行を確認できませんでした」と理由。横に telemetry の現在の出力（level・owner）を並べる（#62） |
 
@@ -384,7 +384,7 @@ SQLite（WAL、`synchronous=NORMAL`、`busy_timeout=5000`、`auto_vacuum=INCREME
 - 幅360px で崩れないように、カードは1列に折り返す（NFR-10）
 
 * 時刻ずれ：ダッシュボードの機器欄に、直近24時間に時刻ずれを検知した機器の最終の skew を出す。gw-01 を含み、作品04の記録（clock\_skew\_findings）から作る
-* /events の CLOCK\_SKEW（作品03が発行）は code・severity・時刻・detail の生の JSON だけを表示し、detail の項目には頼らない（OQ-4）
+* /events の CLOCK\_SKEW（作品03が発行）は code・severity・時刻・detail.device\_id（ずれた機器）と detail.ts（元の時刻）から、機器とずれの大きさ（受信時刻 − ts）を出す。DATA\_DROPPED は source と count（期間内の合計を、発行元と source ごとに「少なくとも N 件」と別の表に出す）、DEVICE\_OFFLINE・DEVICE\_ONLINE は device\_id を出す（v0.2.9 #66、OQ-4・11・25。v0.9.1）
 
 ### REST API（/api/v1）の追加・詳細
 
@@ -455,6 +455,9 @@ pandas は分析とレポートだけで使い、同期の読み出し専用エ�
 * 文言・送信の上限10秒・CSV の形・レポートの作り直しなどの細部は、リポジトリの open-questions OQ-23 の13項目のとおり（P5 の仮実装を採る）
 * 丸ごと過ぎた window の missed は、起動時だけでなく動作中（OS のスリープなど）にも残す（OQ-19 を P5 で広げた）
 
+- 対象の取り方（P6）：channel は event のトップレベルの `channel` を先に見て、無ければ detail.channel。DEVICE\_OFFLINE・DEVICE\_ONLINE の機器は detail.device\_id（v0.2.9 #66 で必須になった。OQ-25）
+- 抑制中の再発の記憶はメモリーだけに持つ。抑制の途中で再起動するとその再発は知らせない（README の既知の制約）
+
 ## 10. 設定と運用
 
 設定は pydantic-settings（接頭辞 `APP04_`）で読み、誤りがあれば起動しない。秘密は環境変数か systemd の `LoadCredential`（`$CREDENTIALS_DIRECTORY` を secrets\_dir にする）で渡し、リポジトリに入れない。
@@ -489,6 +492,8 @@ pandas は分析とレポートだけで使い、同期の読み出し専用エ�
 
 - 開発・デモ：`docker compose up` で Mosquitto（共通仕様の deploy/mosquitto の設定と ACL）、iotspec-sim（mcu-cpp-01・gw-01 簡易版の代役。簡易版が request/ack を返す）、app04 が立ち上がる
 - 実機：systemd のユニット（専用ユーザー app04、`ProtectSystem=strict`、`StateDirectory=app04`、`LoadCredential`、`Restart=on-failure`、`TimeoutStopSec=15`）。作るのは実機フェーズだが、ユニットファイルは P6 でリポジトリに置く
+
+* P6 で足したもの：`app04 db check`（systemd の ExecStartPre で移行を確かめる）、`envmgr.sim.live`（v0.9.1 で消し、iotspec-sim の --start now（v0.2.9 #68）に置き換えた）、`make demo-init`、`deploy/systemd/app04.service`（0.0.0.0:8000 で待ち受け、LAN のスマートフォンから見られる。通知の秘密の LoadCredential は使うときにコメントを外す）
 
 ### 模擬データ（FR-13）
 
@@ -554,15 +559,15 @@ P6 のあと、iot-system-integration の P5 で本物の作品04を結合する
 | OQ-1 | CLOCK\_SKEW の発行元 | 04 は MQTT に出さない | 決定（共通仕様 v0.2.8 #65） |
 | OQ-2 | 週次レポートの PDF | 実機フェーズで決める | 実機フェーズ |
 | OQ-3 | 画面の SSE | ポーリングのまま | 実機フェーズ |
-| OQ-4 | 作品03の CLOCK\_SKEW の detail | v0.2.9 で {device\_id, ts} と定める | 未決（v0.2.9 の候補） |
+| OQ-4 | 作品03の CLOCK\_SKEW の detail | v0.2.9 で {device\_id, ts} と定める | 決定（v0.2.9 #66〜#69） |
 | OQ-5 | reset\_reason の判定表 | 作品03 の6行を採る | 決定（2026-12-12） |
 | OQ-6 | あふれたときの DATA\_DROPPED | 共通仕様どおり出す | 決定（2026-12-12） |
 | OQ-7 | 停止中の集約漏れ | 起動時に集計し直す | 決定（2026-12-12） |
 | OQ-8 | auto の粒度 | 届く粒度まで上げる | 決定（2026-12-12） |
-| OQ-9 | iotspec-sim の開始時刻 | 共通仕様に --start now | 共通仕様待ち（v0.2.9 の候補） |
+| OQ-9 | iotspec-sim の開始時刻 | 共通仕様に --start now | 決定（v0.2.9 #66〜#69） |
 | OQ-10 | 移行忘れの次が watchdog | 版の確認を先に | 決定（2026-12-12） |
-| OQ-11 | DATA\_DROPPED の detail | v0.2.9 で {source, count} と定める | 未決（v0.2.9 の候補） |
-| OQ-12 | request/ack の limited・applied | v0.2.9 で足し、作品03が cmd/ack から写す | 未決（v0.2.9 の候補） |
+| OQ-11 | DATA\_DROPPED の detail | v0.2.9 で {source, count} と定める | 決定（v0.2.9 #66〜#69） |
+| OQ-12 | request/ack の limited・applied | v0.2.9 で足し、作品03が cmd/ack から写す | 決定（v0.2.9 #66〜#69） |
 | OQ-13 | 保持終了後の再送 | やめる | 決定（2026-12-12） |
 | OQ-14 | 保持中の単発・release | 断る（409） | 決定（2026-12-12） |
 | OQ-15 | 理由の文言 | 第6章の表 | 決定（2026-12-12） |
@@ -578,3 +583,7 @@ P6 のあと、iot-system-integration の P5 で本物の作品04を結合する
 | OQ-22 | 30分の通知抑制で再発や別の異常を見落とす | (1) 明けたとき続いていれば知らせる、(2) key に channel と対象の機器を足す | 決定（2026-12-16） |
 | OQ-23 | 分析・レポート・通知の細部13件 | いまの案 | 決定（2026-12-16） |
 | OQ-24 | 通知・設定・トークンの REST API | 通知の履歴の参照だけ足す | 決定（2026-12-16） |
+| OQ-25 | DEVICE\_OFFLINE・DEVICE\_ONLINE の detail（対象の機器）が共通仕様にない。P6 は detail.device\_id を通知の重複判定に使う（無ければ省く） | v0.2.9 で作品03 の現行の形を定める（OQ-4・OQ-11 と一緒に、event の detail をまとめて定める） | 決定（v0.2.9 #66〜#69） |
+| OQ-26 | limited が true で applied が無い done の文言 | 「安全制約により制限して実行しました」 | 仮実装（v0.9.1） |
+
+共通仕様 v0.2.9（2026-12-18）で、OQ-4・11・25 は #66、OQ-12 は #67、OQ-9 は #68 として決まった。DATA\_DROPPED の count は source ごとの「前回知らせてからの増分」（#69）で、作品04 の db\_writer は今のまま合う。作品04 v0.9.1 で追随する。

@@ -4,7 +4,7 @@
   <td>{{ e.device_id }}</td>
   <td><span class="mark {{ e.severity }}">{{ e.severity }}</span></td>
   <td>{{ e.code }}{% if e.message %}<br><small>{{ e.message }}</small>{% endif %}</td>
-  <td><code>{{ e.detail | raw_json }}</code></td>
+  <td>{% for line in texts.detail_lines(e, zone) %}{{ line }}{% if not loop.last %}<br>{% endif %}{% else %}<code>{{ e.detail | raw_json }}</code>{% endfor %}</td>
 </tr>
 {% else %}
 <tr><td colspan="5">イベントはありません</td></tr>

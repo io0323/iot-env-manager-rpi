@@ -30,6 +30,7 @@ from envmgr.services.ports import (
     TokenStore,
 )
 from envmgr.services.records import (
+    DroppedTotal,
     HoldRecord,
     NotificationRecord,
     ReportRecord,
@@ -189,6 +190,34 @@ async def test_upstream_lost_is_grouped_until_restored(db: Pair) -> None:
     assert await db.repository.upstream_outages(T0, at(60)) == both
 
 
+async def test_dropped_counts_are_summed_by_source(db: Pair) -> None:
+    """count は前回からの増分なので、発行元と source ごとに足す。未知の source も残す（#69）。"""
+    rows = [
+        (1, GW, {"source": "history", "count": 5}),
+        (2, GW, {"source": "history", "count": 2}),  # 前より小さくても上書きでなく足す
+        (3, GW, {"source": "inbound", "count": 4}),
+        (4, GW, {"source": "new_place", "count": 1}),
+        (5, CPP, {"source": "history", "count": 10}),
+        (6, GW, {"dropped": 99}),  # v0.2.8 までの、形の違う行
+        (7, GW, None),
+        (100, GW, {"source": "history", "count": 1000}),  # 期間の外
+    ]
+    events = [
+        make_event(at(s), f"e{s}", device_id=device, code="DATA_DROPPED", detail=detail)
+        for s, device, detail in rows
+    ]
+    other = make_event(at(8), "x", device_id=GW, code="OTHER", detail=rows[0][2])
+    await db.store.write_batch([*events, other])
+    gateway = [
+        DroppedTotal(GW, "history", 7, at(2)),
+        DroppedTotal(GW, "inbound", 4, at(3)),
+        DroppedTotal(GW, "new_place", 1, at(4)),
+    ]
+    assert await db.repository.dropped_totals(T0, at(100), GW) == gateway
+    everyone = [*gateway, DroppedTotal(CPP, "history", 10, at(5))]
+    assert await db.repository.dropped_totals(T0, at(100)) == everyone
+
+
 async def test_token_is_stored_as_a_hash(
     store: SqliteStore, repository: SqliteRepository, read_engine: AsyncEngine
 ) -> None:
@@ -254,9 +283,14 @@ async def test_request_round_trip_and_progress(ops: Operations) -> None:
         last_sent_at=at(3),
         accepted_at=at(4),
         finished_at=at(5),
+        limited=True,
+        applied={"level": 800},
     )
     await ops.write.save_request(done)
     assert await ops.read.request("r1") == done
+    plain = replace(done, limited=False, applied=None)
+    await ops.write.save_request(plain)
+    assert await ops.read.request("r1") == plain
 
 
 async def test_requests_are_paged_newest_first(ops: Operations) -> None:

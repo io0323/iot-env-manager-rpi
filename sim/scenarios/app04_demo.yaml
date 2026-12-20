@@ -3,7 +3,8 @@
 # 時刻の目盛りは UTC（iotspec.sim.signals）。日本時間14時 = UTC 5時。
 # daylight は日付をまたげないので、日の出は UTC 0時（日本時間9時）にする。
 # start は固定の日時なので、そのまま流すと作品04は時刻ずれ（±5分超）と判定して ts を受信時刻に
-# 置き換える。結合テストは start を現在時刻に替えて流す（docs/open-questions.md OQ-9）。
+# 置き換える。iotspec-sim run --speed 1 --start now で、今の時刻から流す（共通仕様 v0.2.9 #68）。
+# site は書かない（既定の home）。デモとテストは、先頭に site の行を足して流す。
 name: app04_demo
 description: mcu-cpp-01（7チャネル）と gw-01 簡易版が異常なしで動く
 start: "2026-12-12T00:00:00.000Z"

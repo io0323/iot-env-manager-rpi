@@ -61,9 +61,23 @@ async def test_request_lifecycle(http: httpx.AsyncClient, gateway: Gateway) -> N
         "accepted_at": format_ts(at(0)),
         "finished_at": format_ts(at(1)),
         "late_status": None,
+        "limited": None,
+        "applied": None,
         "created_by": "token:operator",
     }
     problem(await http.get("/api/v1/requests/none"), 404, "not-found")
+
+
+async def test_limited_result(http: httpx.AsyncClient, gateway: Gateway) -> None:
+    """done の limited・applied を、1件と一覧の両方で返す（v0.2.9 #67）。"""
+    location = (await http.post("/api/v1/requests", json=FAN)).headers["Location"]
+    await gateway.advance()
+    limits: dict[str, Any] = {"limited": True, "applied": {"level": 200}}
+    await gateway.ack(location.rsplit("/", 1)[1], "done", **limits)
+    (item,) = (await http.get("/api/v1/requests")).json()["items"]
+    for found in (item, (await http.get(location)).json()):
+        assert found["status"] == "done"
+        assert {key: found[key] for key in limits} == limits
 
 
 async def test_late_result(http: httpx.AsyncClient, gateway: Gateway) -> None:

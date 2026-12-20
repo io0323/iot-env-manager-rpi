@@ -143,6 +143,7 @@ def test_event_target() -> None:
     assert event_target("THRESHOLD_EXCEEDED", "soil") == "soil"
     assert event_target("HOST_RESOURCE_HIGH", None, {"channel": "cpu_temp"}) == "cpu_temp"
     assert event_target("DEVICE_OFFLINE", None, {"device_id": C01}) == C01
+    assert event_target("CLOCK_SKEW", None, {"device_id": C01, "ts": "x"}) == C01
     assert event_target("DEVICE_OFFLINE", "soil") is None  # 機器の event はチャネルを見ない
     assert event_target("RULE_FIRED", None, {"rule_id": "r1"}) is None
     assert event_target("SENSOR_FAULT", "", {"channel": 3}) is None  # 文字列でないものは使わない
@@ -169,6 +170,26 @@ async def test_each_device_offline_from_the_gateway_is_separate(rig: NotifyRig) 
         ("alert", "event:gw-01:DEVICE_OFFLINE:mcu-c-01"),
         ("alert", "event:gw-01:DEVICE_OFFLINE:mcu-c-02"),
         ("recovery", "event:gw-01:DEVICE_OFFLINE:mcu-c-02"),
+    ]
+
+
+async def test_clock_skew_is_separate_for_each_device(rig: NotifyRig) -> None:
+    """CLOCK_SKEW は対象の機器ごとに知らせ、同じ機器の繰り返しは30分抑制する（v0.2.9 #66）。"""
+    for device, ts in (
+        (C01, "2026-12-12T02:50:00.000Z"),
+        ("mcu-c-02", "2026-12-12T05:00:00.500Z"),
+        (C01, "2026-12-12T02:50:10.000Z"),
+    ):
+        await rig.event("CLOCK_SKEW", device=GW, detail={"device_id": device, "ts": ts})
+    assert [(r.dedupe_key, r.body.split("\n", 1)[1]) for r in rig.rows()] == [
+        (
+            "event:gw-01:CLOCK_SKEW:mcu-c-01",
+            "ずれた機器：mcu-c-01\n元の時刻：2026-12-12 11:50:00（受信時刻より10分0秒前）",
+        ),
+        (
+            "event:gw-01:CLOCK_SKEW:mcu-c-02",
+            "ずれた機器：mcu-c-02\n元の時刻：2026-12-12 14:00:00（受信時刻より2時間0分後）",
+        ),
     ]
 
 
@@ -211,8 +232,10 @@ async def test_repeats_of_a_notified_problem_are_not_notified_again(rig: NotifyR
 
 @pytest.mark.parametrize(("recovered", "problem"), sorted(PROBLEM_OF.items()))
 async def test_every_pair(rig: NotifyRig, recovered: str, problem: str) -> None:
-    await rig.event(problem, "critical", detail={"rule_id": "r1"})
-    await rig.event(recovered, "info")
+    # DEVICE_OFFLINE・ONLINE は device_id、HOST_RESOURCE_HIGH・NORMAL は channel を対象にする
+    detail = {"device_id": C01, "rule_id": "r1", "channel": "cpu_temp"}
+    await rig.event(problem, "critical", detail=detail)
+    await rig.event(recovered, "info", detail=detail)
     assert rig.titles() == [f"[critical] {CPP} {problem}", f"[復旧] {CPP} {recovered}"]
 
 

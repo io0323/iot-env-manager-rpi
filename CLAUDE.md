@@ -2,10 +2,10 @@
 
 IoT ポートフォリオの作品04（Python × Raspberry Pi、可視化・分析・要求）。作品01〜03 のデータを取り込んで保存・表示・分析し、
 人の操作とスケジュールを作品03（gw-01）への request として送る。アクチュエーターを直接動かさない（cmd は出さない）。
-共通仕様は iot-common-spec（タグ v0.2.8、submodule `external/iot-common-spec`）。
+共通仕様は iot-common-spec（タグ v0.2.9、submodule `external/iot-common-spec`）。
 
 ## 正とするもの（食い違ったら上を優先する）
-1. iot-common-spec v0.2.8 の `docs/spec.md`・`schemas/`・`profiles/`・`docs/open-questions.md` と、パッケージ `iotspec`。
+1. iot-common-spec v0.2.9 の `docs/spec.md`・`schemas/`・`profiles/`・`docs/open-questions.md` と、パッケージ `iotspec`。
    合否は契約テスト `iotspec-contract --role app-01` で決まる
 2. `docs/design/02-detailed-design.md`（詳細設計書）
 3. `docs/design/01-requirements-basic-design.md` の第0章
@@ -28,7 +28,7 @@ IoT ポートフォリオの作品04（Python × Raspberry Pi、可視化・分�
 ## コマンド
 - `uv sync` / `git submodule update --init --recursive`（submodule の更新はいつも `--init --recursive`）
 - `uv run app04 serve` / `uv run app04 --contract-scenario` / `uv run app04 db upgrade` / `uv run app04 db check` / `uv run app04 seed-history` / `uv run app04 report --kind daily --date YYYY-MM-DD`
-- `uv run python -m envmgr.sim.live sim/scenarios/app04_demo.yaml --site home --duration-s N`：模擬デバイスを今の時刻から流す（OQ-9 の代わり）
+- `uv run iotspec-sim run sim/scenarios/app04_demo.yaml --speed 1 --start now --duration-s N`：模擬デバイスを今の時刻から流す（site はシナリオの `site`、無ければ home）
 - `uv run ruff check .` / `uv run ruff format --check .` / `uv run mypy`（strict）
 - `uv run pytest`：単体・DB・API（既定）。`-m mqtt`：MQTT 結合、`-m e2e`：画面の E2E（Playwright。初回は `uv run playwright install chromium`）、
   `-m perf`：性能試験 NFR-01〜03（10分ほど。結果は `var/perf/results.json` → `docs/perf-results.md`）。mqtt・e2e・perf は Mosquitto が要り、
@@ -51,7 +51,9 @@ IoT ポートフォリオの作品04（Python × Raspberry Pi、可視化・分�
 - 起動ごとに state(online) → BOOT を1回。再接続では BOOT を出さない。reset_reason は正常停止の印と OS の boot_id で決める（詳細設計 第3章）
 - リースの更新は lease_s/3 ごとに**新しい request_id**。応答を受けた request_id を使い回さない。スケジュールの request_id は
   `schedule_request_id(schedule_id, planned_at)` で、planned_at は計算で決めた予定時刻（現在時刻から作らない）
-- CLOCK_SKEW は MQTT に出さない（v0.2.8 #65）。時刻ずれは判定して自分の記録（clock_skew_findings）と /health に残す。作品03 の CLOCK_SKEW の detail の項目には頼らない（OQ-4）
+- CLOCK_SKEW は MQTT に出さない（v0.2.8 #65）。時刻ずれは判定して自分の記録（clock_skew_findings）と /health に残す。作品03 の CLOCK_SKEW は detail の {device_id, ts} を画面と通知で使う（v0.2.9 #66）
+- DATA_DROPPED の count は source ごとの増分。足して「少なくとも N 件」と見せ、知らない source も捨てない（v0.2.9 #69）
+- request/ack の done の limited は失敗ではない。無ければ「分からない」（v0.2.9 #67）
 - failed は「実行を確認できませんでした」と表示し、「実行されなかった」とは言わない。telemetry の出力（level・owner）を並べる
 - 秘密（MQTT のパスワード、セッションの鍵、Webhook の URL、SMTP の資格情報）はリポジトリに入れない
 - Docker：このリポジトリのコンテナ・イメージ以外（ほかのプロジェクトのイメージ・ボリューム）には触らない

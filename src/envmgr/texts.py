@@ -6,9 +6,12 @@ failed は「実行を確認できませんでした」と書き、「実行さ�
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, tzinfo
-from typing import Final
+from datetime import date, datetime, timedelta, tzinfo
+from typing import Any, Final
 
+from iotspec.clock import parse_ts
+
+from envmgr.constants import DATA_DROPPED
 from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT
 from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
@@ -42,6 +45,8 @@ __all__ = [
     "describe_condition",
     "describe_operation",
     "describe_trigger",
+    "detail_lines",
+    "duration",
     "event_alert",
     "event_details",
     "exceeded_lines",
@@ -132,13 +137,32 @@ def reason_text(record: RequestRecord) -> str:
     return _explain(record.detail or record.reason)
 
 
+def _applied_text(applied: dict[str, Any]) -> str:
+    """適用された値。level は画面の単位（%）、知らない項目はそのまま。"""
+    parts = []
+    for key, value in applied.items():
+        is_level = key == "level" and isinstance(value, int | float)
+        parts.append(f"{value / 10:g}%" if is_level else f"{key}={value}")
+    return "、".join(parts)
+
+
+def _done_text(record: RequestRecord) -> str:
+    if record.origin == "approval":
+        return "解除しました"
+    if not record.limited:  # None は、丸められたかどうか分からない（v0.2.9 #67）
+        return "実行しました"
+    if not record.applied:
+        return "安全制約により制限して実行しました"  # 仮の文言（OQ-26）
+    return f"安全制約により {_applied_text(record.applied)} で実行しました"
+
+
 def result_text(record: RequestRecord) -> str:
     if record.status == "pending":
         return "応答を待っています"
     if record.status == "accepted":
         return "受理されました。結果を待っています"
     if record.status == "done":
-        return "解除しました" if record.origin == "approval" else "実行しました"
+        return _done_text(record)
     if record.status == "rejected":
         return f"受け付けられませんでした（{reason_text(record)}）"
     return f"実行を確認できませんでした（{reason_text(record)}）"
@@ -242,7 +266,43 @@ def _time(value: datetime, zone: tzinfo) -> str:
     return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def event_details(event: EventRecord) -> list[str]:
+def duration(value: timedelta) -> str:
+    seconds = max(0, round(value.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}時間{minutes}分"
+    return f"{minutes}分{seconds}秒" if minutes else f"{seconds}秒"
+
+
+def _original_time(ts: str, received_at: datetime, zone: tzinfo) -> str:
+    """ずれた電文の元の時刻と、event の受信時刻との差。"""
+    original = parse_ts(ts)
+    ahead = original > received_at
+    gap = duration(abs(received_at - original))
+    return f"{_time(original, zone)}（受信時刻より{gap}{'後' if ahead else '前'}）"
+
+
+def detail_lines(event: EventRecord, zone: tzinfo) -> list[str]:
+    """共通仕様 第6章で形の決まった detail を1行ずつ（v0.2.9 #66）。ほかのコードは空。"""
+    detail = event.detail or {}
+    try:
+        if event.code == "CLOCK_SKEW":
+            return [
+                f"ずれた機器：{detail['device_id']}",
+                f"元の時刻：{_original_time(detail['ts'], event.received_at, zone)}",
+            ]
+        if event.code in ("DEVICE_OFFLINE", "DEVICE_ONLINE"):
+            return [f"対象の機器：{detail['device_id']}"]
+        if event.code == DATA_DROPPED:
+            # 知らない source も名前をそのまま出す（#69）
+            return [f"捨てた場所：{detail['source']}", f"件数：{detail['count']}件"]
+    except (KeyError, TypeError, ValueError):
+        pass  # v0.2.8 までに保存した行は、形を検査していない
+    return []
+
+
+def event_details(event: EventRecord, zone: tzinfo) -> list[str]:
     """値・message・detail を1行ずつ。"""
     lines = []
     if event.channel is not None:
@@ -250,13 +310,15 @@ def event_details(event: EventRecord) -> list[str]:
         lines.append(f"チャネル：{event.channel}{value}")
     if event.message is not None:
         lines.append(event.message)
-    if event.detail is not None:
+    known = detail_lines(event, zone)
+    lines.extend(known)
+    if event.detail is not None and not known:
         lines.append(f"detail：{json.dumps(event.detail, ensure_ascii=False)}")
     return lines
 
 
 def _event_body(event: EventRecord, zone: tzinfo) -> str:
-    return "\n".join([f"時刻：{_time(event.ts, zone)}", *event_details(event)])
+    return "\n".join([f"時刻：{_time(event.ts, zone)}", *event_details(event, zone)])
 
 
 def event_alert(event: EventRecord, zone: tzinfo) -> tuple[str, str]:

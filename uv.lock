@@ -346,7 +346,7 @@ wheels = [
 
 [[package]]
 name = "envmgr"
-version = "0.9.0"
+version = "0.9.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiomqtt" },
@@ -583,7 +583,7 @@ wheels = [
 
 [[package]]
 name = "iotspec"
-version = "0.2.8"
+version = "0.2.9"
 source = { directory = "external/iot-common-spec" }
 dependencies = [
     { name = "aiomqtt" },

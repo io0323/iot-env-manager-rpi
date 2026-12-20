@@ -13,6 +13,7 @@ from iotspec.clock import VirtualClock
 from envmgr.adapters.db.maintenance import aggregate_1m
 from envmgr.adapters.db.store import SqliteStore
 from envmgr.lifecycle import Container
+from envmgr.services.records import EventRecord
 from tests.api.conftest import Browser, Gateway
 from tests.helpers import T0, FakeLink, reading, state_payload
 from tests.records import CPP, GW, at, make_event, make_reading, make_skew
@@ -247,6 +248,25 @@ async def test_hold_and_release(operator: Browser, gateway: Gateway) -> None:
     assert [p["op"] for p in gateway.link.requests()][-2:] == ["release"] * 2
 
 
+async def test_limited_is_shown_but_not_as_a_failure(operator: Browser, gateway: Gateway) -> None:
+    """安全制約で丸められた要求と保持（v0.2.9 #67、OQ-12）。"""
+    await gateway.online()
+    text = "安全制約により 30% で実行しました"
+    for action, form in (("once", ONCE), ("hold", {"percent": "80", "duration": "60"})):
+        await operator.post(f"{PUMP}/{action}", **form)
+        await gateway.advance()
+        request_id = gateway.link.requests()[-1]["request_id"]
+        await gateway.ack(request_id, "done", limited=True, applied={"level": 300})
+        response = await operator.get(f"/partials/requests/{request_id}")
+        assert response.status_code == 286
+        assert text in response.text and 'class="notice good"' in response.text
+    assert text_of(await operator.get("/partials/control")).count(text) == 2
+    assert text in (await operator.get(PUMP)).text  # 保持のカード
+    await gateway.advance(20)
+    await gateway.ack(gateway.link.requests()[-1]["request_id"], "done")
+    assert "安全制約" not in (await operator.get(PUMP)).text  # 次の更新には無い
+
+
 async def test_hold_until_a_local_time(
     operator: Browser, gateway: Gateway, container: Container
 ) -> None:
@@ -366,7 +386,6 @@ async def test_events_group_outages(operator: Browser, store: SqliteStore) -> No
     def upstream(code: str, hours: float, msg_id: str) -> object:
         return make_event(T0 - timedelta(hours=hours), msg_id, code=code, severity="warning")
 
-    skew = {"device_id": "mcu-cpp-01", "ts": "x"}
     events = [
         upstream("UPSTREAM_LOST", 200, "a"),  # 期間の前に始まり、期間の中で復旧した
         upstream("UPSTREAM_RESTORED", 100, "b"),
@@ -374,7 +393,6 @@ async def test_events_group_outages(operator: Browser, store: SqliteStore) -> No
         upstream("UPSTREAM_LOST", 2.5, "d"),
         upstream("UPSTREAM_RESTORED", 2, "e"),
         upstream("UPSTREAM_LOST", 1, "f"),
-        make_event(T0, "g", device_id=GW, code="CLOCK_SKEW", severity="warning", detail=skew),
     ]
     await store.write_batch(events)  # type: ignore[arg-type]
     page = await operator.get("/events")
@@ -385,10 +403,59 @@ async def test_events_group_outages(operator: Browser, store: SqliteStore) -> No
         "1時間0分",
         "100時間0分",
     ]
-    assert "{&#34;device_id&#34;: &#34;mcu-cpp-01&#34;, &#34;ts&#34;: &#34;x&#34;}" in page.text
     assert "接続断" not in (await operator.get("/events?severity=info")).text
     assert (await operator.get("/events?range=1d")).text.count("時間0分") == 2
+
+
+async def test_event_details_of_the_gateway(operator: Browser, store: SqliteStore) -> None:
+    """CLOCK_SKEW・DEVICE_OFFLINE・ONLINE は、対象の機器と元の時刻を出す（v0.2.9 #66）。"""
+
+    def event(msg_id: str, code: str, detail: dict[str, object]) -> EventRecord:
+        return make_event(T0, msg_id, device_id=GW, code=code, severity="warning", detail=detail)
+
+    await store.write_batch(
+        [
+            event("a", "CLOCK_SKEW", {"device_id": "mcu-c-01", "ts": "2026-12-12T02:50:00.000Z"}),
+            event("b", "CLOCK_SKEW", {"device_id": "mcu-c-02", "ts": "x"}),  # 形の違う古い行
+            event("c", "DEVICE_OFFLINE", {"device_id": "mcu-c-03"}),
+            event("d", "DEVICE_ONLINE", {"device_id": "mcu-c-04"}),
+            event("e", "RULE_FIRED", {"rule_id": "r1"}),
+        ]
+    )
+    page = await operator.get("/events")
+    body = text_of(page)
+    skew = "ずれた機器：mcu-c-01元の時刻：2026-12-12 11:50:00（受信時刻より10分0秒前）"
+    assert skew in body
+    assert "<code>{&#34;device_id&#34;: &#34;mcu-c-02&#34;, &#34;ts&#34;: &#34;x&#34;}" in page.text
+    assert "対象の機器：mcu-c-03" in body and "対象の機器：mcu-c-04" in body
+    assert "<code>{&#34;rule_id&#34;: &#34;r1&#34;}</code>" in page.text
+    assert skew in text_of(await operator.get("/partials/dashboard"))
     assert "CLOCK_SKEW" not in text_of(await operator.get("/events?device=mcu-cpp-01"))
+
+
+async def test_dropped_data_is_shown_by_source(operator: Browser, store: SqliteStore) -> None:
+    """source ごとに足し、「少なくとも」と出す。知らない source も名前のまま（v0.2.9 #69）。"""
+    assert "捨てられたデータ" not in (await operator.get("/events")).text
+    found = [("history", 5), ("history", 2), ("somewhere_new", 3)]
+    await store.write_batch(
+        [
+            make_event(
+                at(-i),
+                f"{i}",
+                device_id=GW,
+                code="DATA_DROPPED",
+                severity="warning",
+                detail={"source": source, "count": count},
+            )
+            for i, (source, count) in enumerate(found)
+        ]
+    )
+    body = text_of(await operator.get("/events"))
+    assert "gw-01 history 少なくとも 7件 2026-12-12 12:00:00" in body
+    assert "gw-01 somewhere_new 少なくとも 3件" in body
+    assert "捨てた場所：somewhere_new件数：3件" in body  # 1件ずつの知らせは、その件数
+    for query in ("device=mcu-cpp-01", "severity=info"):
+        assert "捨てられたデータ" not in (await operator.get(f"/events?{query}")).text
 
 
 async def test_events_are_paged(operator: Browser, store: SqliteStore) -> None:

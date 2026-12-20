@@ -29,6 +29,7 @@ from envmgr.adapters.db.models import (
     User,
 )
 from envmgr.adapters.db.time import from_ms, to_ms
+from envmgr.constants import DATA_DROPPED
 from envmgr.domain.access import Identity, as_role
 from envmgr.domain.holds import HoldStatus
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED, Outage, group_outages
@@ -41,6 +42,7 @@ from envmgr.services.records import (
     ClockSkewRecord,
     DbStatus,
     DeviceRecord,
+    DroppedTotal,
     EventRecord,
     HoldRecord,
     NotificationRecord,
@@ -305,6 +307,29 @@ class SqliteRepository:
             statement = statement.where(t.device_id == device_id)
         return group_outages((r[0], r[1], from_ms(r[2])) for r in await self._all(statement))
 
+    async def dropped_totals(
+        self, start: datetime, end: datetime, device_id: str | None = None
+    ) -> list[DroppedTotal]:
+        t = Event
+        source = func.json_extract(t.detail, "$.source")
+        count = func.json_extract(t.detail, "$.count")
+        statement = (
+            select(t.device_id, source, func.sum(count), func.max(t.ts))
+            .where(
+                t.code == DATA_DROPPED,
+                t.ts >= to_ms(start),
+                t.ts < to_ms(end),
+                # v0.2.8 までに保存した行は、形を検査していない
+                func.json_type(t.detail, "$.source") == "text",
+                func.json_type(t.detail, "$.count") == "integer",
+            )
+            .group_by(t.device_id, source)
+            .order_by(t.device_id, source)
+        )
+        if device_id is not None:
+            statement = statement.where(t.device_id == device_id)
+        return [DroppedTotal(r[0], r[1], r[2], from_ms(r[3])) for r in await self._all(statement)]
+
     async def request(self, request_id: str) -> RequestRecord | None:
         rows = await self._all(
             select(Request.__table__).where(Request.request_id == request_id).limit(1)
@@ -501,6 +526,8 @@ def _request(r: Any) -> RequestRecord:
         accepted_at=from_ms(r.accepted_at),
         finished_at=from_ms(r.finished_at),
         late_status=r.late_status,
+        limited=r.limited,
+        applied=r.applied,
     )
 
 

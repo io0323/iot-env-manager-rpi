@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from envmgr.services.holds import HoldManager
-from envmgr.services.records import HoldRecord
+from envmgr.services.records import HoldRecord, RequestRecord
 from envmgr.services.registry import ActuatorOutput, ActuatorSpec, DeviceRegistry, DeviceStatus
 
 __all__ = ["Output", "list_outputs"]
@@ -21,6 +21,8 @@ class Output:
     current: ActuatorOutput | None
     """telemetry の出力。まだ受けていなければ None。"""
     hold: HoldRecord | None
+    hold_limited: RequestRecord | None
+    """保持の最後の done が安全制約で丸められていれば、その要求。"""
 
 
 def list_outputs(registry: DeviceRegistry, holds: HoldManager) -> list[Output]:
@@ -29,6 +31,7 @@ def list_outputs(registry: DeviceRegistry, holds: HoldManager) -> list[Output]:
         device = registry.get(device_id)
         assert device is not None
         for actuator_id in sorted({*device.actuator_specs, *device.actuators}):
+            hold = holds.active_for(device_id, actuator_id)
             found.append(
                 Output(
                     device_id,
@@ -36,7 +39,8 @@ def list_outputs(registry: DeviceRegistry, holds: HoldManager) -> list[Output]:
                     registry.status(device_id),
                     device.actuator_specs.get(actuator_id),
                     device.actuators.get(actuator_id),
-                    holds.active_for(device_id, actuator_id),
+                    hold,
+                    None if hold is None else holds.limited(hold.id),
                 )
             )
     return found
