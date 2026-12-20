@@ -1,7 +1,19 @@
 # 変更履歴
 
-作品04（iot-env-manager-rpi、device_id `app-01`）の版ごとの変更。共通仕様は iot-common-spec v0.2.8（submodule）。
+作品04（iot-env-manager-rpi、device_id `app-01`）の版ごとの変更。共通仕様は iot-common-spec v0.2.9（submodule）。
 版を上げたら `uv run app04 db upgrade` を実行する（未適用の移行があると `app04 serve` は終了コード 2 で止まる）。
+
+## v0.9.1（P7：共通仕様 v0.2.9 への追随）
+
+**移行が1つ増えた（0005）。** 上げたら `uv run app04 db upgrade` を実行する。
+
+- **時刻ずれ（#66、OQ-4）**：作品03の CLOCK_SKEW について、ずれた機器・元の時刻・受信時刻との差を、/events・ダッシュボード・通知・日次レポートに出す。
+  通知の重複判定に対象の機器を足し、別々の機器のずれを別の通知にする。DEVICE_OFFLINE・DEVICE_ONLINE も対象の機器を出す（OQ-25）
+- **捨てられたデータ（#66・#69、OQ-11）**：/events に、期間内の DATA_DROPPED の件数を発行元と source ごとに足して「少なくとも N 件」と出す。知らない source も名前のまま出す
+- **安全制約による制限（#67、OQ-12）**：request/ack の done の `limited`・`applied` を保存し、true なら「安全制約により 80% で実行しました」と出す（保持の画面にも）。
+  失敗扱いにしない。`GET /api/v1/requests`・`/requests/{id}` に `limited`・`applied` を足した（無ければ null）
+- **シミュレータ（#68、OQ-9）**：デモ・e2e・性能試験・結合テストを `iotspec-sim run --start now` に切り替え、`envmgr.sim.live` を消した
+- **契約**：v0.2.9 のキットで app-01 の10チェックが合格
 
 ## v0.9.0（P6：品質ゲートと書類）
 
