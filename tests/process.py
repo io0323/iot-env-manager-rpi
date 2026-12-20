@@ -16,7 +16,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -26,6 +26,7 @@ from tests.helpers import SESSION_SECRET
 from tests.integration.support import BROKER_URL, PASSWORD, REPO_ROOT
 
 APP04: Final = str(Path(sys.executable).with_name("app04"))
+IOTSPEC_SIM: Final = str(Path(sys.executable).with_name("iotspec-sim"))
 DEMO_SCENARIO: Final = REPO_ROOT / "sim" / "scenarios" / "app04_demo.yaml"
 JST: Final = ZoneInfo("Asia/Tokyo")
 START_TIMEOUT_S: Final = 300.0
@@ -65,7 +66,20 @@ def run_app04(env: dict[str, str], *args: str, stdin: str | None = None) -> str:
     return done.stdout
 
 
-def _stop(process: subprocess.Popen[bytes] | None) -> None:
+def simulate_now(
+    site: str, workdir: Path, output: IO[str] | None = None
+) -> subprocess.Popen[bytes]:
+    """sim/scenarios/app04_demo.yaml を `iotspec-sim run --start now` で流し始める。
+
+    site は iotspec-sim の引数にないので、シナリオに書き足す（docker-compose.yml の sim と同じ）。
+    """
+    scenario = workdir / "scenario.yaml"
+    scenario.write_text(f"site: {site}\n{DEMO_SCENARIO.read_text('utf-8')}", encoding="utf-8")
+    command = [IOTSPEC_SIM, "run", str(scenario), "--speed", "1", "--start", "now"]
+    return subprocess.Popen(command, env=broker_env(), stdout=output, stderr=subprocess.STDOUT)
+
+
+def stop_process(process: subprocess.Popen[bytes] | None) -> None:
     if process is not None and process.poll() is None:
         process.send_signal(signal.SIGTERM)
         process.wait(timeout=30)
@@ -81,6 +95,7 @@ class AppProcess:
         self, workdir: Path, *, history_days: int, users: Collection[tuple[str, str, str]]
     ) -> None:
         self.site = f"t{secrets.token_hex(4)}"
+        self.workdir = workdir
         self.port = free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.db_path = workdir / "app04.db"
@@ -156,7 +171,7 @@ class AppProcess:
             yield client
 
     def stop(self) -> None:
-        _stop(self._process)
+        stop_process(self._process)
         self.log.close()
 
 
@@ -175,13 +190,12 @@ def running_app(
 
 @contextmanager
 def live_devices(app: AppProcess, series: Collection[str]) -> Iterator[subprocess.Popen[bytes]]:
-    """sim/scenarios/app04_demo.yaml の mcu-cpp-01・gw-01 簡易版を今の時刻から流す（OQ-9）。
+    """sim/scenarios/app04_demo.yaml の mcu-cpp-01・gw-01 簡易版を今の時刻から流す。
 
     seed-history は最新値を作らないので、画面に最新値と系列が出るよう、本物に近い受信を続ける。
     series（"機器/チャネル"）の最新値がそろうまで待つ（いちばん長い周期は10秒）。
     """
-    command = [sys.executable, "-m", "envmgr.sim.live", str(DEMO_SCENARIO), "--site", app.site]
-    process = subprocess.Popen(command, env=broker_env(), stdout=app.log, stderr=subprocess.STDOUT)
+    process = simulate_now(app.site, app.workdir, app.log)
     try:
 
         def all_latest() -> bool:
@@ -193,4 +207,4 @@ def live_devices(app: AppProcess, series: Collection[str]) -> Iterator[subproces
         poll_until(all_latest, 60)
         yield process
     finally:
-        _stop(process)
+        stop_process(process)

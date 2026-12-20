@@ -20,21 +20,20 @@ services:
     volumes:
       - ./external/iot-common-spec/deploy/mosquitto:/mosquitto/config:ro
 
-  # iotspec-sim の mcu-cpp-01 と gw-01 簡易版（request/ack を返す）。シナリオの開始時刻を今にして流す
-  # （docs/open-questions.md OQ-9）。シナリオの長さ（1時間）は30日に延ばす
+  # iotspec-sim の mcu-cpp-01 と gw-01 簡易版（request/ack を返す）。--start now で今の時刻から流す
+  # （共通仕様 v0.2.9 #68）。シナリオの長さ（1時間）は30日に延ばす。site は iotspec-sim の引数に
+  # ないので、シナリオに書き足す
   sim:
     build: .
     image: iot-env-manager-rpi-app04
     command:
-      - python
-      - -m
-      - envmgr.sim.live
-      - sim/scenarios/app04_demo.yaml
-      - --site
-      - ${APP04_SITE:-home}
-      - --duration-s
-      - "2592000"
+      - sh
+      - -ec
+      - |
+        { echo "site: $$APP04_SITE"; cat sim/scenarios/app04_demo.yaml; } > /tmp/scenario.yaml
+        exec iotspec-sim run /tmp/scenario.yaml --speed 1 --start now --duration-s 2592000
     environment:
+      APP04_SITE: ${APP04_SITE:-home}
       IOTSPEC_MQTT_URL: mqtt://mosquitto:1883
       IOTSPEC_MQTT_PASSWORD: ${IOTSPEC_MQTT_PASSWORD:-iotspec-dev}
     depends_on:

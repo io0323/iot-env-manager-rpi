@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from iotspec.clock import format_ts, parse_ts
 from iotspec.ids import schedule_request_id
+from iotspec.profile import load_profile
 from iotspec.schema import validate
 from iotspec.sim.mqtt import BrokerAddress, run_over_mqtt
 from iotspec.sim.scenario import load_scenario
@@ -45,12 +46,27 @@ devices:
       - {op: set_actuator, result: done, done_after_s: 1}
 """
 
+SIGNALS = ", ".join(
+    f"{c.channel}: {{kind: constant, value: 20}}" for c in load_profile(CPP).channels
+)
+WITH_DEVICE = f"""\
+{SCENARIO.partition("    request_rules:")[0]}\
+    request_rules:
+      - {{op: set_actuator, result: cmd, target: mcu-cpp-01}}
+  - device_id: mcu-cpp-01
+    type: mcu_cpp_01
+    signals: {{{SIGNALS}}}
+"""
+"""指令を mcu-cpp-01 の代役に送り、その cmd/ack の limited・applied を request/ack に写す。"""
+
 
 @asynccontextmanager
-async def gateway(broker: BrokerAddress, site: str, tmp_path: Path) -> AsyncIterator[None]:
+async def gateway(
+    broker: BrokerAddress, site: str, tmp_path: Path, text: str = SCENARIO
+) -> AsyncIterator[None]:
     path = tmp_path / "requests.yaml"
-    path.write_text(SCENARIO, encoding="utf-8")
-    scenario = replace(load_scenario(path), start=datetime.now(UTC), site=site)
+    path.write_text(text, encoding="utf-8")
+    scenario = replace(load_scenario(path, start=datetime.now(UTC)), site=site)
     kill = asyncio.Event()
     task = asyncio.create_task(run_over_mqtt(Simulation(scenario), broker, kill=kill))
     try:
@@ -116,6 +132,30 @@ async def test_request_is_accepted_then_done(
     assert len(requests(observer)) == 2
     assert all(validate(s.message) == [] for s in requests(observer))
     assert not any(s.kind == "cmd" for s in observer.from_app())
+
+
+@pytest.mark.parametrize(("lease_s", "limited"), [(60, True), (20, False)])
+async def test_limited_comes_back_from_the_device(
+    app: Container, broker: BrokerAddress, site: str, tmp_path: Path, lease_s: int, limited: bool
+) -> None:
+    """pump は連続30秒まで。60秒のリースは limited の done になり、失敗にはならない（#67）。"""
+    async with gateway(broker, site, tmp_path, WITH_DEVICE):
+        await gateway_ready(app)
+        await wait_until(lambda: app.registry.status(CPP) == "online")
+        sent = await app.tracker.submit(
+            Command(CPP, "set_actuator", {"id": "pump", "level": 800}, lease_s),
+            origin="manual",
+            created_by="user:it",
+        )
+
+        async def finished() -> bool:
+            row = await app.repository.request(sent.request_id)
+            return row is not None and row.finished_at is not None
+
+        await wait_until_async(finished)
+        row = await app.repository.request(sent.request_id)
+        assert row is not None and row.status == "done"
+        assert (row.limited, row.applied) == (limited, {"level": 800})
 
 
 async def test_hold_renews_with_new_request_ids(

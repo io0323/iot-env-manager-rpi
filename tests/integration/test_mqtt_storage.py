@@ -1,23 +1,21 @@
 """MQTT 結合（`-m mqtt`）：取り込み → DbWriter → DB → 参照 API（詳細設計 第11章）。
 
 相手役は iotspec-sim の代役（sim/scenarios/app04_demo.yaml の mcu-cpp-01 と gw-01 簡易版）。
-シナリオの start は固定の日時なので、現在時刻に替えて流す（docs/open-questions.md OQ-9）。
+シナリオは iotspec-sim run --start now で、今の時刻から流す（共通仕様 v0.2.9 #68）。
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 from iotspec.profile import load_profile
 from iotspec.schema import validate
-from iotspec.sim.mqtt import BrokerAddress, run_over_mqtt
-from iotspec.sim.scenario import load_scenario
-from iotspec.sim.simulation import Simulation
+from iotspec.sim.mqtt import BrokerAddress
 
 from envmgr.adapters.db.store import insert_token
 from envmgr.config import Settings
@@ -27,13 +25,13 @@ from envmgr.web.app import create_app
 from tests.helpers import reading, state_payload, wait_until, wait_until_async
 from tests.integration.support import (
     CPP,
-    REPO_ROOT,
     DevicePublisher,
     Observer,
     Seen,
     link_of,
     sync_point,
 )
+from tests.process import simulate_now, stop_process
 from tests.records import at, make_reading
 
 pytestmark = pytest.mark.mqtt
@@ -55,19 +53,17 @@ async def client(app: Container, settings: Settings) -> AsyncIterator[httpx.Asyn
 
 
 async def test_simulated_devices_reach_db_and_api(
-    app: Container, client: httpx.AsyncClient, broker: BrokerAddress, site: str
+    app: Container, client: httpx.AsyncClient, site: str, tmp_path: Path
 ) -> None:
+    """--start now で流した電文は、時刻ずれと判定されない。"""
     await wait_until(lambda: link_of(app).connected)
-    scenario = load_scenario(REPO_ROOT / "sim" / "scenarios" / "app04_demo.yaml")
-    scenario = replace(scenario, start=datetime.now(UTC), site=site)
-    kill = asyncio.Event()
-    simulator = asyncio.create_task(run_over_mqtt(Simulation(scenario), broker, kill=kill))
+    simulator = simulate_now(site, tmp_path)
     channels = {c.channel for c in load_profile(CPP).channels}
     try:
 
         def all_channels() -> bool:
             record = app.registry.get(CPP)
-            assert not simulator.done(), simulator.exception()
+            assert simulator.poll() is None, "シミュレータが止まった"
             return record is not None and channels <= set(record.latest)
 
         await wait_until(all_channels, timeout=40)  # いちばん長い周期は soil の10秒
@@ -98,8 +94,7 @@ async def test_simulated_devices_reach_db_and_api(
 
         await wait_until_async(three_points, timeout=20)
     finally:
-        kill.set()
-        await simulator
+        await asyncio.to_thread(stop_process, simulator)
 
     profile = {c.channel: c.unit for c in load_profile(CPP).channels}
     assert {c: latest[c]["unit"] for c in channels} == profile
