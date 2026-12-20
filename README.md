@@ -315,7 +315,6 @@ make contract                        # 契約テスト iotspec-contract --role a
 
 | 待っているもの | 番号 | 内容 |
 |---|---|---|
-| io の確認 | OQ-26 | limited の done に applied が無いときの文言（仮の文言で実装） |
 | 実機フェーズ | OQ-2 | 週次レポートの PDF（WeasyPrint など）を Raspberry Pi で試す |
 | 実機フェーズ | OQ-3 | 画面の SSE。Raspberry Pi の負荷を見て決める |
 
@@ -329,6 +328,6 @@ make contract                        # 契約テスト iotspec-contract --role a
 | P4 | v0.4.0 | スケジュール、契約の全チェック | 完了 |
 | P5 | v0.5.0 | 分析・レポート・通知 | 完了 |
 | P6 | v0.9.0 | 品質ゲート（性能・E2E・systemd・デモ）と書類 | 完了 |
-| P7 | v0.9.1 | 共通仕様 v0.2.9 への追随（event の detail、limited・applied、`--start now`） | PR 中 |
+| P7 | v0.9.1 | 共通仕様 v0.2.9 への追随（event の detail、limited・applied、`--start now`） | 完了 |
 
 4作品の結合（iot-system-integration の P5）と実機フェーズを経て v1.0.0 とします。
