@@ -65,6 +65,22 @@ def test_result_wording() -> None:
 
 
 @pytest.mark.parametrize(
+    ("limited", "applied", "text"),
+    [
+        (True, {"level": 800}, "安全制約により 80% で実行しました"),
+        (True, {"level": 0}, "安全制約により 0% で実行しました"),
+        (True, {"level": 705, "max_on_s": 30}, "安全制約により 70.5%、max_on_s=30 で実行しました"),
+        (True, None, "安全制約により制限して実行しました"),  # 仮の文言（OQ-26）
+        (False, {"level": 300}, "実行しました"),
+        (None, None, "実行しました"),  # 分からない
+    ],
+)
+def test_limited_is_not_a_failure(limited: bool | None, applied: Any, text: str) -> None:
+    record = make_request(status="done", limited=limited, applied=applied)
+    assert result_text(record) == text
+
+
+@pytest.mark.parametrize(
     ("status", "text"), [("done", "実行"), ("rejected", "拒否"), ("failed", "未確認")]
 )
 def test_late_result_is_in_japanese(status: Any, text: str) -> None:

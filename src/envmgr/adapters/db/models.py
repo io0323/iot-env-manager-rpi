@@ -204,6 +204,9 @@ class Request(Base):
     accepted_at: Mapped[int | None]
     finished_at: Mapped[int | None]
     late_status: Mapped[str | None]
+    limited: Mapped[bool | None]
+    """done で受けた limited。NULL は、丸められたかどうか分からない（v0.2.9 #67）。"""
+    applied: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     created_by: Mapped[str]
 
 

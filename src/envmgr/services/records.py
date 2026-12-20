@@ -188,6 +188,10 @@ class RequestRecord:
     finished_at: datetime | None = None
     late_status: RequestStatus | None = None
     """自分で failed にしたあとで届いた、作品03の結果。"""
+    limited: bool | None = None
+    """done のとき、安全制約で丸められたか。None は分からない（v0.2.9 #67）。失敗ではない。"""
+    applied: dict[str, Any] | None = None
+    """実際に適用された値（例 {"level": 800}）。"""
 
     @property
     def progress(self) -> Progress:

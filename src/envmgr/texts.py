@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta, tzinfo
-from typing import Final
+from typing import Any, Final
 
 from iotspec.clock import parse_ts
 
@@ -137,13 +137,32 @@ def reason_text(record: RequestRecord) -> str:
     return _explain(record.detail or record.reason)
 
 
+def _applied_text(applied: dict[str, Any]) -> str:
+    """適用された値。level は画面の単位（%）、知らない項目はそのまま。"""
+    parts = []
+    for key, value in applied.items():
+        is_level = key == "level" and isinstance(value, int | float)
+        parts.append(f"{value / 10:g}%" if is_level else f"{key}={value}")
+    return "、".join(parts)
+
+
+def _done_text(record: RequestRecord) -> str:
+    if record.origin == "approval":
+        return "解除しました"
+    if not record.limited:  # None は、丸められたかどうか分からない（v0.2.9 #67）
+        return "実行しました"
+    if not record.applied:
+        return "安全制約により制限して実行しました"  # 仮の文言（OQ-26）
+    return f"安全制約により {_applied_text(record.applied)} で実行しました"
+
+
 def result_text(record: RequestRecord) -> str:
     if record.status == "pending":
         return "応答を待っています"
     if record.status == "accepted":
         return "受理されました。結果を待っています"
     if record.status == "done":
-        return "解除しました" if record.origin == "approval" else "実行しました"
+        return _done_text(record)
     if record.status == "rejected":
         return f"受け付けられませんでした（{reason_text(record)}）"
     return f"実行を確認できませんでした（{reason_text(record)}）"

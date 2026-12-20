@@ -51,6 +51,8 @@ def _progress_columns(r: RequestRecord) -> dict[str, Any]:
         "reason": r.reason,
         "detail": r.detail,
         "cmd_id": r.cmd_id,
+        "limited": r.limited,
+        "applied": r.applied,
         "attempts": r.attempts,
         "first_sent_at": to_ms(r.first_sent_at),
         "last_sent_at": to_ms(r.last_sent_at),

@@ -304,6 +304,8 @@ class RequestTracker:
                     reason=payload.get("reason"),
                     cmd_id=cmd_id,
                     finished_at=received_at,
+                    limited=payload.get("limited"),
+                    applied=payload.get("applied"),
                 ),
             )
         elif entry.record.status == "pending":

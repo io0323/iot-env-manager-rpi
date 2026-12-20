@@ -283,9 +283,14 @@ async def test_request_round_trip_and_progress(ops: Operations) -> None:
         last_sent_at=at(3),
         accepted_at=at(4),
         finished_at=at(5),
+        limited=True,
+        applied={"level": 800},
     )
     await ops.write.save_request(done)
     assert await ops.read.request("r1") == done
+    plain = replace(done, limited=False, applied=None)
+    await ops.write.save_request(plain)
+    assert await ops.read.request("r1") == plain
 
 
 async def test_requests_are_paged_newest_first(ops: Operations) -> None:

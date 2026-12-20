@@ -86,6 +86,10 @@ class RequestOut(BaseModel):
     late_status: RequestStatus | None = Field(
         description="作品04が failed にしたあとで届いた、作品03の結果"
     )
+    limited: bool | None = Field(
+        description="done のとき、安全制約で丸められたか。null は分からない（失敗ではない）"
+    )
+    applied: dict[str, Any] | None = Field(description='実際に適用された値（例 {"level": 800}）')
     created_by: str
 
 
@@ -166,6 +170,8 @@ def _request_out(r: RequestRecord) -> RequestOut:
         accepted_at=_ts(r.accepted_at),
         finished_at=_ts(r.finished_at),
         late_status=r.late_status,
+        limited=r.limited,
+        applied=r.applied,
         created_by=r.created_by,
     )
 

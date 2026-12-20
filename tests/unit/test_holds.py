@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -35,6 +36,8 @@ class HoldRig(Rig):
         """(開始からの秒, op, request_id)。再送は除く。"""
         self.reply: tuple[str, str | None] | None = ("done", None)
         """送ったものへの自動の応答。None なら応答しない。"""
+        self.limits: dict[str, Any] = {}
+        """自動の応答に付ける limited・applied。"""
 
     async def tick(self) -> None:
         self.hold_wake = await self.holds.tick(self.clock.now())
@@ -47,7 +50,7 @@ class HoldRig(Rig):
             elapsed = (self.clock.now() - T0).total_seconds()
             self.sent.append((elapsed, payload["op"], payload["request_id"]))
             if self.reply is not None:
-                await self.ack(payload["request_id"], *self.reply)
+                await self.ack(payload["request_id"], *self.reply, **self.limits)
         await self.holds.settle()
 
     async def start(
@@ -118,6 +121,25 @@ async def test_does_not_wait_for_the_previous_reply(rig: HoldRig) -> None:
     assert rig.stored(hold) == ("active", None)
     await rig.run_for(0.5)  # 最初の request が受理から60秒で failed
     assert rig.stored(hold) == ("ended", "failed")
+
+
+async def test_limited_follows_the_last_done(rig: HoldRig) -> None:
+    """更新の done が limited でも保持は続く。丸めが解けたら消える（v0.2.9 #67）。"""
+    hold = await rig.start()
+    assert rig.holds.limited(hold.id) is None  # limited が無ければ分からない
+    rig.limits = {"limited": True, "applied": {"level": 200}}
+    await rig.run_for(20)
+    found = rig.holds.limited(hold.id)
+    assert found is not None and found.applied == {"level": 200}
+    assert rig.stored(hold) == ("active", None) and rig.abnormal == []
+    rig.limits = {"limited": False, "applied": {"level": 500}}
+    await rig.run_for(20)
+    assert rig.holds.limited(hold.id) is None
+    rig.limits = {"limited": True}
+    await rig.run_for(20)
+    assert rig.holds.limited(hold.id) is not None
+    await rig.holds.release(hold.id, "user:io")
+    assert rig.holds.limited(hold.id) is None
 
 
 @pytest.mark.parametrize(

@@ -526,6 +526,8 @@ def _request(r: Any) -> RequestRecord:
         accepted_at=from_ms(r.accepted_at),
         finished_at=from_ms(r.finished_at),
         late_status=r.late_status,
+        limited=r.limited,
+        applied=r.applied,
     )
 
 

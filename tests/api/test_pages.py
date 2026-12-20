@@ -248,6 +248,25 @@ async def test_hold_and_release(operator: Browser, gateway: Gateway) -> None:
     assert [p["op"] for p in gateway.link.requests()][-2:] == ["release"] * 2
 
 
+async def test_limited_is_shown_but_not_as_a_failure(operator: Browser, gateway: Gateway) -> None:
+    """安全制約で丸められた要求と保持（v0.2.9 #67、OQ-12）。"""
+    await gateway.online()
+    text = "安全制約により 30% で実行しました"
+    for action, form in (("once", ONCE), ("hold", {"percent": "80", "duration": "60"})):
+        await operator.post(f"{PUMP}/{action}", **form)
+        await gateway.advance()
+        request_id = gateway.link.requests()[-1]["request_id"]
+        await gateway.ack(request_id, "done", limited=True, applied={"level": 300})
+        response = await operator.get(f"/partials/requests/{request_id}")
+        assert response.status_code == 286
+        assert text in response.text and 'class="notice good"' in response.text
+    assert text_of(await operator.get("/partials/control")).count(text) == 2
+    assert text in (await operator.get(PUMP)).text  # 保持のカード
+    await gateway.advance(20)
+    await gateway.ack(gateway.link.requests()[-1]["request_id"], "done")
+    assert "安全制約" not in (await operator.get(PUMP)).text  # 次の更新には無い
+
+
 async def test_hold_until_a_local_time(
     operator: Browser, gateway: Gateway, container: Container
 ) -> None:
