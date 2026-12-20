@@ -211,8 +211,10 @@ async def test_repeats_of_a_notified_problem_are_not_notified_again(rig: NotifyR
 
 @pytest.mark.parametrize(("recovered", "problem"), sorted(PROBLEM_OF.items()))
 async def test_every_pair(rig: NotifyRig, recovered: str, problem: str) -> None:
-    await rig.event(problem, "critical", detail={"rule_id": "r1"})
-    await rig.event(recovered, "info")
+    # DEVICE_OFFLINE・ONLINE は device_id、HOST_RESOURCE_HIGH・NORMAL は channel を対象にする
+    detail = {"device_id": C01, "rule_id": "r1", "channel": "cpu_temp"}
+    await rig.event(problem, "critical", detail=detail)
+    await rig.event(recovered, "info", detail=detail)
     assert rig.titles() == [f"[critical] {CPP} {problem}", f"[復旧] {CPP} {recovered}"]
 
 
