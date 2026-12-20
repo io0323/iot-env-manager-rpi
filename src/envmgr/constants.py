@@ -15,6 +15,8 @@ DEVICE_ID: Final = DEVICE_APP_01
 """作品04の device_id。MQTT のユーザー名とクライアント ID も同じ（詳細設計 第10章）。"""
 PACKAGE_NAME: Final = "envmgr"
 """fw_version と /health の版を読むパッケージ名。"""
+DATA_DROPPED: Final = "DATA_DROPPED"
+"""件数を捨てたことを知らせる event の code（共通仕様 第6章）。"""
 SETTINGS_ENV_PREFIX: Final = "APP04_"
 CREDENTIALS_DIRECTORY_ENV: Final = "CREDENTIALS_DIRECTORY"
 """systemd の LoadCredential が渡すディレクトリ。あれば pydantic-settings の secrets_dir にする。"""

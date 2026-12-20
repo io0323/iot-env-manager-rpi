@@ -414,6 +414,31 @@ async def test_event_details_of_the_gateway(operator: Browser, store: SqliteStor
     assert "CLOCK_SKEW" not in text_of(await operator.get("/events?device=mcu-cpp-01"))
 
 
+async def test_dropped_data_is_shown_by_source(operator: Browser, store: SqliteStore) -> None:
+    """source ごとに足し、「少なくとも」と出す。知らない source も名前のまま（v0.2.9 #69）。"""
+    assert "捨てられたデータ" not in (await operator.get("/events")).text
+    found = [("history", 5), ("history", 2), ("somewhere_new", 3)]
+    await store.write_batch(
+        [
+            make_event(
+                at(-i),
+                f"{i}",
+                device_id=GW,
+                code="DATA_DROPPED",
+                severity="warning",
+                detail={"source": source, "count": count},
+            )
+            for i, (source, count) in enumerate(found)
+        ]
+    )
+    body = text_of(await operator.get("/events"))
+    assert "gw-01 history 少なくとも 7件 2026-12-12 12:00:00" in body
+    assert "gw-01 somewhere_new 少なくとも 3件" in body
+    assert "捨てた場所：somewhere_new件数：3件" in body  # 1件ずつの知らせは、その件数
+    for query in ("device=mcu-cpp-01", "severity=info"):
+        assert "捨てられたデータ" not in (await operator.get(f"/events?{query}")).text
+
+
 async def test_events_are_paged(operator: Browser, store: SqliteStore) -> None:
     await store.write_batch([make_event(at(-i), f"{i:03}", code=f"E_{i:03}") for i in range(150)])
     first = await operator.get("/events?severity=info&range=7d")

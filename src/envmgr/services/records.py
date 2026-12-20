@@ -21,6 +21,7 @@ __all__ = [
     "ClockSkewRecord",
     "DbStatus",
     "DeviceRecord",
+    "DroppedTotal",
     "EventRecord",
     "HoldRecord",
     "NotificationRecord",
@@ -110,6 +111,19 @@ class ClockSkewRecord:
     skew_ms: int
     """ts − 受信時刻。正なら機器の時計が進んでいる。"""
     detected_at: datetime
+
+
+@dataclass(frozen=True)
+class DroppedTotal:
+    """DATA_DROPPED の件数を、発行元と source ごとに足したもの（v0.2.9 #69）。
+
+    知らせそのものが失われることがあるので、count は「少なくともこの件数」。
+    """
+
+    device_id: str
+    source: str
+    count: int
+    last_at: datetime
 
 
 Record = ReadingRecord | ActuatorRecord | EventRecord | DeviceRecord | ClockSkewRecord

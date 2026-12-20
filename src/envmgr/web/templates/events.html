@@ -48,6 +48,26 @@
 </div>
 {% endif %}
 
+{% if dropped %}
+<h2>捨てられたデータ</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>機器</th><th>捨てた場所</th><th>件数</th><th>最後の知らせ</th></tr></thead>
+    <tbody>
+      {% for d in dropped %}
+      <tr>
+        <td>{{ d.device_id }}</td>
+        <td>{{ d.source }}</td>
+        <td>少なくとも {{ d.count }}件</td>
+        <td class="time">{{ local(d.last_at) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="sub">期間の中で届いた DATA_DROPPED の件数の合計です。知らせが届かなかった分は入りません。</p>
+{% endif %}
+
 {% if notifications is not none %}
 <h2>直近の通知</h2>
 <div class="scroll">

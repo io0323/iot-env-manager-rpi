@@ -24,6 +24,7 @@ from envmgr.constants import (
 from envmgr.domain.outages import UPSTREAM_LOST, UPSTREAM_RESTORED
 from envmgr.lifecycle import Container
 from envmgr.services.accounts import LoginLockedError
+from envmgr.services.records import DroppedTotal
 from envmgr.web.auth import PageUser, container_of, require_page_role, session_codec_of
 from envmgr.web.charts import MAX_SERIES, RANGES, available_series
 from envmgr.web.cursor import decode_cursor, encode_cursor
@@ -166,6 +167,7 @@ async def events(
         limit=PAGE_LIMIT_MAX + 1,
     )
     outages: list[Any] = []
+    dropped: list[DroppedTotal] = []
     if cursor is None and severity in ("", "warning"):
         # 期間の前に始まった断も、期間に掛かっていれば出す
         since: datetime = now - timedelta(days=RETENTION_EVENTS_DAYS)
@@ -174,6 +176,7 @@ async def events(
             for o in await container.repository.upstream_outages(since, end, device or None)
             if o.restored_at is None or o.restored_at >= start
         ][::-1]
+        dropped = await container.repository.dropped_totals(start, end, device or None)
     page = found[:PAGE_LIMIT_MAX]
     return render(
         request,
@@ -182,6 +185,7 @@ async def events(
         page="events",
         events=page,
         outages=outages,
+        dropped=dropped,
         ranges=EVENT_RANGES,
         selected={"range": range_, "device": device, "severity": severity},
         devices=[d.device_id for d in await container.repository.devices()],

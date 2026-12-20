@@ -11,6 +11,7 @@ from typing import Final
 
 from iotspec.clock import parse_ts
 
+from envmgr.constants import DATA_DROPPED
 from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT
 from envmgr.domain.schedules import DAYS, Action, Condition, Trigger
@@ -274,6 +275,9 @@ def detail_lines(event: EventRecord, zone: tzinfo) -> list[str]:
             ]
         if event.code in ("DEVICE_OFFLINE", "DEVICE_ONLINE"):
             return [f"対象の機器：{detail['device_id']}"]
+        if event.code == DATA_DROPPED:
+            # 知らない source も名前をそのまま出す（#69）
+            return [f"捨てた場所：{detail['source']}", f"件数：{detail['count']}件"]
     except (KeyError, TypeError, ValueError):
         pass  # v0.2.8 までに保存した行は、形を検査していない
     return []

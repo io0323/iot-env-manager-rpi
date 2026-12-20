@@ -23,6 +23,7 @@ from envmgr.services.records import (
     ClockSkewRecord,
     DbStatus,
     DeviceRecord,
+    DroppedTotal,
     EventRecord,
     HoldRecord,
     NotificationRecord,
@@ -127,6 +128,12 @@ class Repository(Protocol):
     async def upstream_outages(
         self, start: datetime, end: datetime, device_id: str | None = None
     ) -> list[Outage]: ...
+
+    async def dropped_totals(
+        self, start: datetime, end: datetime, device_id: str | None = None
+    ) -> list[DroppedTotal]:
+        """DATA_DROPPED の count を発行元・source ごとに足す（発行元、source の順）。"""
+        ...
 
     async def request(self, request_id: str) -> RequestRecord | None: ...
 
