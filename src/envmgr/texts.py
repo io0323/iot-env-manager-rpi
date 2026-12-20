@@ -6,8 +6,10 @@ failed は「実行を確認できませんでした」と書き、「実行さ�
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Final
+
+from iotspec.clock import parse_ts
 
 from envmgr.domain.reports import ReportKind
 from envmgr.domain.requests import GATEWAY_TIMEOUT
@@ -42,6 +44,8 @@ __all__ = [
     "describe_condition",
     "describe_operation",
     "describe_trigger",
+    "detail_lines",
+    "duration",
     "event_alert",
     "event_details",
     "exceeded_lines",
@@ -242,7 +246,40 @@ def _time(value: datetime, zone: tzinfo) -> str:
     return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def event_details(event: EventRecord) -> list[str]:
+def duration(value: timedelta) -> str:
+    seconds = max(0, round(value.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}時間{minutes}分"
+    return f"{minutes}分{seconds}秒" if minutes else f"{seconds}秒"
+
+
+def _original_time(ts: str, received_at: datetime, zone: tzinfo) -> str:
+    """ずれた電文の元の時刻と、event の受信時刻との差。"""
+    original = parse_ts(ts)
+    ahead = original > received_at
+    gap = duration(abs(received_at - original))
+    return f"{_time(original, zone)}（受信時刻より{gap}{'後' if ahead else '前'}）"
+
+
+def detail_lines(event: EventRecord, zone: tzinfo) -> list[str]:
+    """共通仕様 第6章で形の決まった detail を1行ずつ（v0.2.9 #66）。ほかのコードは空。"""
+    detail = event.detail or {}
+    try:
+        if event.code == "CLOCK_SKEW":
+            return [
+                f"ずれた機器：{detail['device_id']}",
+                f"元の時刻：{_original_time(detail['ts'], event.received_at, zone)}",
+            ]
+        if event.code in ("DEVICE_OFFLINE", "DEVICE_ONLINE"):
+            return [f"対象の機器：{detail['device_id']}"]
+    except (KeyError, TypeError, ValueError):
+        pass  # v0.2.8 までに保存した行は、形を検査していない
+    return []
+
+
+def event_details(event: EventRecord, zone: tzinfo) -> list[str]:
     """値・message・detail を1行ずつ。"""
     lines = []
     if event.channel is not None:
@@ -250,13 +287,15 @@ def event_details(event: EventRecord) -> list[str]:
         lines.append(f"チャネル：{event.channel}{value}")
     if event.message is not None:
         lines.append(event.message)
-    if event.detail is not None:
+    known = detail_lines(event, zone)
+    lines.extend(known)
+    if event.detail is not None and not known:
         lines.append(f"detail：{json.dumps(event.detail, ensure_ascii=False)}")
     return lines
 
 
 def _event_body(event: EventRecord, zone: tzinfo) -> str:
-    return "\n".join([f"時刻：{_time(event.ts, zone)}", *event_details(event)])
+    return "\n".join([f"時刻：{_time(event.ts, zone)}", *event_details(event, zone)])
 
 
 def event_alert(event: EventRecord, zone: tzinfo) -> tuple[str, str]:

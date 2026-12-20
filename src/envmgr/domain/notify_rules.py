@@ -53,14 +53,14 @@ class Message:
     body: str
 
 
-DEVICE_CODES: Final = frozenset({"DEVICE_OFFLINE", "DEVICE_ONLINE"})
-"""gw-01 が配下の機器について出す event。対象の機器は detail.device_id（作品03・gw-01 簡易版）。"""
+DEVICE_CODES: Final = frozenset({"DEVICE_OFFLINE", "DEVICE_ONLINE", "CLOCK_SKEW"})
+"""gw-01 がほかの機器について出す event。対象の機器は detail.device_id（v0.2.9 #66 で必須）。"""
 
 
 def event_target(
     code: str, channel: str | None = None, detail: dict[str, Any] | None = None
 ) -> str | None:
-    """event の対象（OQ-22 (2)）。DEVICE_OFFLINE・ONLINE は対象の機器、ほかはチャネル。
+    """event の対象（OQ-22 (2)）。DEVICE_CODES は対象の機器、ほかはチャネル。
 
     チャネルは event の channel（共通仕様 第3章）。無ければ detail の channel（HOST_RESOURCE_HIGH・
     NORMAL は detail に入れる。第6章）。どちらも無ければ None。

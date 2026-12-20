@@ -60,7 +60,7 @@
       <td>{{ e.device_id }}</td>
       <td>{{ e.severity }}</td>
       <td>{{ e.code }}</td>
-      <td>{% for line in texts.event_details(e) %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+      <td>{% for line in texts.event_details(e, period.zone) %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
     </tr>
     {% endfor %}
   </tbody>
